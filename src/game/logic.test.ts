@@ -21,6 +21,7 @@ import {
 import {
   applyCaveDefeat,
   applyCaveTreasureDefeat,
+  applyEnemyDamageReduction,
   bankSatchelToStash,
   canEvolveGem,
   canForgeWithCrucible,
@@ -29,23 +30,35 @@ import {
   canUpgradeGem,
   computeForgedItem,
   computeMiningHit,
+  computeSludgeSalvage,
   computeWeaponHit,
   deductCrucibleIngredients,
   deductSelectedOres,
+  evaluateForgeHeat,
   evaluateForgeStrike,
   evolveGem,
   evolveWeaponInfusedGem,
   fuseGemToWeapon,
   generateCaveFloor,
+  getEnemyDepthScaling,
   getGemDisplayName,
   getGemElementalDamage,
   getGemUpgradeCost,
+  getMonsterDamageReduction,
   getMonsterEssenceDrop,
+  getMonsterEssenceDropChance,
+  getPickaxeOreDropRateBonus,
+  getQualityLabel,
+  getRockGemDropChance,
   getStrikeFxConfig,
   redeemSecretCode,
+  rollPickaxeOreDropAmount,
   smeltAlloy,
+  stepForgeHeat,
   upgradeGem,
   upgradeWeaponInfusedGem,
+  FORGE_HEAT_DURATION_SEC,
+  FORGE_HEAT_MAX_POINTS,
   FORGE_NEEDLE_BASE_SPEED,
   FORGE_NEEDLE_STEP_SPEED,
   GEM_EVOLVE_COST,
@@ -88,15 +101,32 @@ test('every region spans 5 levels and caves spawn 3-5 rare mixed-ore rocks', () 
 
 test('deeper regions unlock higher-tier ore mixtures and stronger monsters', () => {
   const region1 = generateCaveFloor(1, 101);
-  const region5 = generateCaveFloor(22, 101);
-
-  const r1OreIds = new Set(region1.ores.flatMap((o) => o.drops.map((d) => d.oreId)));
-  const r5OreIds = new Set(region5.ores.flatMap((o) => o.drops.map((d) => d.oreId)));
-
+  const r1OreIds = new Set<string>();
+  for (let s = 100; s < 104; s++) {
+    const floor = generateCaveFloor(1, s);
+    for (const ore of floor.ores) {
+      for (const d of ore.drops) r1OreIds.add(d.oreId);
+    }
+  }
   assert.ok(r1OreIds.has('copper') && r1OreIds.has('coal'));
   assert.ok(!r1OreIds.has('mythril'));
-  assert.ok(r5OreIds.has('mythril') || r5OreIds.has('emberite'));
 
+  // Across several deep floors, high-tier ores unlock but remain rare compared to bedrock ores
+  const r5OreIds = new Set<string>();
+  for (let s = 100; s < 108; s++) {
+    const floor = generateCaveFloor(22, s);
+    for (const ore of floor.ores) {
+      for (const d of ore.drops) r5OreIds.add(d.oreId);
+    }
+  }
+  assert.ok(
+    r5OreIds.has('mythril') ||
+      r5OreIds.has('emberite') ||
+      r5OreIds.has('adamantite') ||
+      r5OreIds.has('solarite'),
+  );
+
+  const region5 = generateCaveFloor(22, 101);
   const avgR1Hp = region1.enemies.reduce((s, e) => s + e.maxHp, 0) / region1.enemies.length;
   const avgR5Hp = region5.enemies.reduce((s, e) => s + e.maxHp, 0) / region5.enemies.length;
   assert.ok(avgR5Hp > avgR1Hp * 2.5);
@@ -289,7 +319,7 @@ test('forged items scale from ore choice, ore count (up to 5), and quality point
   const fiveMythrilGod = computeForgedItem(
     'weapon',
     ['mythril', 'mythril', 'mythril', 'mythril', 'mythril'],
-    30,
+    68,
   );
 
   assert.ok(fiveCopper.damage > oneCopper.damage);
@@ -439,18 +469,20 @@ test('monsters drop Essences, cave ore nodes occasionally carry gems, and defeat
   assert.ok(getMonsterEssenceDrop('slime', 1) >= 1);
   assert.ok(getMonsterEssenceDrop('obsidian_golem', 22) > getMonsterEssenceDrop('slime', 1));
 
-  // Across several floors, ore rocks occasionally contain gemDrop of one of the 4 gem types
+  // Across many floors (depth boost still keeps gems rare), gemDrop occasionally spawns
   let foundGems = 0;
-  for (let d = 1; d <= 12; d++) {
-    const cave = generateCaveFloor(d, 777 + d);
-    for (const rock of cave.ores) {
-      if (rock.gemDrop) {
-        assert.ok(GEM_ORDER.includes(rock.gemDrop));
-        foundGems += 1;
+  for (let d = 15; d <= 30; d++) {
+    for (let s = 1; s <= 4; s++) {
+      const cave = generateCaveFloor(d, 777 + d * 31 + s);
+      for (const rock of cave.ores) {
+        if (rock.gemDrop) {
+          assert.ok(GEM_ORDER.includes(rock.gemDrop));
+          foundGems += 1;
+        }
       }
     }
   }
-  assert.ok(foundGems > 0, 'cave rocks should occasionally contain elemental gems');
+  assert.ok(foundGems > 0, 'deep cave rocks should occasionally contain elemental gems');
 
   const defeat = applyCaveTreasureDefeat(10, [
     { id: 'a', type: 'ruby', level: 1 },
@@ -572,5 +604,226 @@ test('forging line speed is tuned slower and every 5th cave level spawns a boss'
   }
 });
 
+test('bellows heating phase lasts 5s, rises on pumps, falls when idle, caps at 40 quality pts, and melts into ore-based sludge alloys on overheat', () => {
+  assert.equal(FORGE_HEAT_DURATION_SEC, 5);
+  assert.equal(FORGE_HEAT_MAX_POINTS, 40);
 
+  // Pumping raises heat; idle dt drops heat
+  const pumped = stepForgeHeat(0.2, 0.016, 2);
+  assert.equal(pumped.overheated, false);
+  assert.ok(pumped.nextHeat > 0.2);
 
+  const cooled = stepForgeHeat(pumped.nextHeat, 0.5, 0);
+  assert.equal(cooled.overheated, false);
+  assert.ok(cooled.nextHeat < pumped.nextHeat);
+
+  // Spamming past the top melts down
+  const meltdown = stepForgeHeat(0.95, 0, 1);
+  assert.equal(meltdown.overheated, true);
+  assert.equal(meltdown.nextHeat, 1);
+
+  // Scoring peaks at 40 in the middle of the vertical bar
+  const centerEval = evaluateForgeHeat(0.5);
+  assert.equal(centerEval.points, 40);
+  assert.equal(centerEval.grade, 'white_hot');
+  assert.equal(centerEval.overheated, false);
+
+  const blazingEval = evaluateForgeHeat(0.42);
+  assert.equal(blazingEval.points, 30);
+
+  const glowingEval = evaluateForgeHeat(0.65);
+  assert.equal(glowingEval.points, 20);
+
+  const warmEval = evaluateForgeHeat(0.25);
+  assert.equal(warmEval.points, 10);
+
+  const coldEval = evaluateForgeHeat(0.03);
+  assert.equal(coldEval.points, 0);
+
+  const overheatEval = evaluateForgeHeat(1);
+  assert.equal(overheatEval.overheated, true);
+  assert.equal(overheatEval.points, 0);
+
+  // Sludge salvage returns alloys scaled to input ores without power exploits
+  const copperSludge = computeSludgeSalvage(['copper', 'copper'], [], 'test_cu');
+  assert.equal(copperSludge.length, 2);
+  assert.ok(copperSludge[0].name.includes('Sludge'));
+  assert.ok(copperSludge[0].name.includes('Copper'));
+  assert.equal(copperSludge[0].rarity, 'common');
+  const copperTotalPower = copperSludge.reduce((s, a) => s + a.forgePower, 0);
+  assert.ok(copperTotalPower < ORES.copper.forgePower * 2);
+
+  const mythrilSludge = computeSludgeSalvage(
+    ['emberite', 'mythril', 'mythril', 'mythril', 'starcore'],
+    [],
+    'test_my',
+  );
+  assert.equal(mythrilSludge.length, 3);
+  assert.ok(mythrilSludge.some((a) => a.forgeTier >= 6));
+  const mythrilTotalPower = mythrilSludge.reduce((s, a) => s + a.forgePower, 0);
+  assert.ok(mythrilTotalPower > copperTotalPower * 4);
+});
+
+test('quality point scaling stays balanced up to 70 pts and monsters gain deeper HP, attack, and 5% DR every 5 depths', () => {
+  // Quality scaling rebalance for max 70 pts (40 heat + 30 hammer)
+  const sword0 = computeForgedItem('weapon', ['iron', 'iron', 'iron'], 0);
+  const sword10 = computeForgedItem('weapon', ['iron', 'iron', 'iron'], 10);
+  const sword70 = computeForgedItem('weapon', ['iron', 'iron', 'iron'], 70);
+
+  // Each quality point gives less than 2% boost (~1.8%) so 70 pts reaches ~2.26x instead of runaway scaling
+  assert.ok(sword10.damage > sword0.damage);
+  assert.ok(sword10.damage < sword0.damage * 1.22);
+  assert.ok(sword70.damage > sword0.damage * 2.1 && sword70.damage < sword0.damage * 2.4);
+
+  // Depth HP & attack damage scaling grows steadily deeper down
+  const d1 = getEnemyDepthScaling(1);
+  const d5 = getEnemyDepthScaling(5);
+  const d15 = getEnemyDepthScaling(15);
+  const d25 = getEnemyDepthScaling(25);
+  const d30 = getEnemyDepthScaling(30);
+
+  assert.ok(d5.hpScale > d1.hpScale && d15.hpScale > d5.hpScale && d25.hpScale > d15.hpScale && d30.hpScale > d25.hpScale);
+  assert.ok(d5.dmgScale > d1.dmgScale && d15.dmgScale > d5.dmgScale && d25.dmgScale > d15.dmgScale && d30.dmgScale > d25.dmgScale);
+
+  // Every 5 depth adds 5% damage reduction
+  assert.equal(getMonsterDamageReduction(1), 0);
+  assert.equal(getMonsterDamageReduction(4), 0);
+  assert.ok(Math.abs(getMonsterDamageReduction(5) - 0.05) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(10) - 0.1) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(20) - 0.2) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(30) - 0.3) < 1e-9);
+
+  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(10)), 90);
+  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(30)), 70);
+
+  // Spawned normal enemies on depth 20 carry 20% DR, while bosses carry significantly higher DR
+  const cave20 = generateCaveFloor(20, 404);
+  assert.ok(cave20.enemies.length > 0);
+  for (const enemy of cave20.enemies) {
+    const expectedDr = getMonsterDamageReduction(20, Boolean(enemy.isBoss));
+    assert.ok(Math.abs((enemy.damageReduction ?? 0) - expectedDr) < 1e-9);
+  }
+
+  const baseHit = computeWeaponHit(sword70, 500, 1, 0, false, 0);
+  const drHit = computeWeaponHit(sword70, 500, 1, 0, false, getMonsterDamageReduction(20));
+  assert.equal(drHit.totalDamage, Math.round(baseHit.totalDamage * 0.8));
+});
+
+test('secret codes BURN, DEEP, BLING, GHOSTY grant expected unlocks and monster essence drops are much rarer', () => {
+  const baseSettings = {
+    screenShake: true,
+    soundEnabled: true,
+    autoGodHit: false,
+    autoWhiteHot: false,
+  };
+  const baseStash = EMPTY_INVENTORY();
+
+  // BURN: auto White-Hot in forge heating without overheating or cooling
+  const burnRes = redeemSecretCode('burn', baseStash, baseSettings);
+  assert.equal(burnRes.ok, true);
+  assert.equal(burnRes.nextSettings.autoWhiteHot, true);
+  const burnPump = stepForgeHeat(0.95, 0, 5, burnRes.nextSettings.autoWhiteHot);
+  assert.equal(burnPump.overheated, false);
+  assert.equal(burnPump.nextHeat, 0.5);
+  const burnCool = stepForgeHeat(0.1, 4, 0, burnRes.nextSettings.autoWhiteHot);
+  assert.equal(burnCool.nextHeat, 0.5);
+  const burnEval = evaluateForgeHeat(0.05, burnRes.nextSettings.autoWhiteHot);
+  assert.equal(burnEval.grade, 'white_hot');
+  assert.equal(burnEval.points, FORGE_HEAT_MAX_POINTS);
+
+  // DEEP: unlock depths 1..30
+  const deepRes = redeemSecretCode('deep', baseStash, burnRes.nextSettings, { maxDepthReached: 1 });
+  assert.equal(deepRes.ok, true);
+  assert.equal(deepRes.nextMaxDepthReached, MAX_CAVE_DEPTH);
+
+  // BLING: all 4 base Lv 1 gems + all 4 evolved Lv 5 gems
+  const blingRes = redeemSecretCode('BLING', baseStash, deepRes.nextSettings, { gems: [] });
+  assert.equal(blingRes.ok, true);
+  assert.equal(blingRes.nextGems.length, GEM_ORDER.length * 2);
+  for (const gemType of GEM_ORDER) {
+    assert.ok(blingRes.nextGems.some((g) => g.type === gemType && g.level === 1 && !g.evolved));
+    assert.ok(
+      blingRes.nextGems.some((g) => g.type === gemType && g.level === MAX_GEM_LEVEL && g.evolved),
+    );
+  }
+
+  // GHOSTY: +999 Essences
+  const ghostyRes = redeemSecretCode('ghosty', baseStash, deepRes.nextSettings, { essences: 12 });
+  assert.equal(ghostyRes.ok, true);
+  assert.equal(ghostyRes.nextEssences, 1011);
+
+  // Regular monster essence drops are WAY rarer (e.g. 5% shallow, 10% mid, 14-22% deep), while bosses stay 100%
+  assert.ok(getMonsterEssenceDropChance('slime', 1) <= 0.08);
+  assert.ok(getMonsterEssenceDropChance('bat', 12) <= 0.12);
+  assert.ok(getMonsterEssenceDropChance('obsidian_golem', 25) <= 0.25);
+  assert.equal(getMonsterEssenceDrop('slime', 1, 0.5), 0);
+  assert.equal(getMonsterEssenceDrop('bat', 15, 0.35), 0);
+  assert.ok(getMonsterEssenceDrop('slime', 1, 0.01) >= 1);
+  assert.equal(getMonsterEssenceDropChance('mole_king', 5), 1);
+  assert.ok(getMonsterEssenceDrop('mole_king', 5, 0.99) >= 9);
+});
+
+test('remade 70-pt forging tiers, pickaxe ore drop bonus, rare deep high-tier ores & gems, and buffed bosses', () => {
+  // 1. Forging tiers span the full -3..70 quality point scale
+  assert.equal(getQualityLabel(-3), 'Crude');
+  assert.equal(getQualityLabel(7), 'Crude');
+  assert.equal(getQualityLabel(8), 'Tempered');
+  assert.equal(getQualityLabel(20), 'Fine');
+  assert.equal(getQualityLabel(35), 'Superior');
+  assert.equal(getQualityLabel(48), 'Masterwork');
+  assert.equal(getQualityLabel(58), 'Mythic');
+  assert.equal(getQualityLabel(65), 'Godforged');
+  assert.equal(getQualityLabel(70), 'Godforged');
+
+  // 2. Better pickaxes increase ore drop rates
+  assert.equal(getPickaxeOreDropRateBonus(STARTER_PICKAXE), 0);
+  assert.equal(rollPickaxeOreDropAmount(3, STARTER_PICKAXE, () => 0.1), 3);
+
+  const ironPick = computeForgedItem('pickaxe', ['iron', 'iron', 'iron'], 35);
+  const voidPick = computeForgedItem('pickaxe', ['voidium', 'voidium', 'voidium', 'voidium', 'voidium'], 68);
+  const ironBonus = getPickaxeOreDropRateBonus(ironPick);
+  const voidBonus = getPickaxeOreDropRateBonus(voidPick);
+  assert.ok(ironBonus > 0.4);
+  assert.ok(voidBonus > ironBonus && voidBonus >= 1.5);
+  assert.ok(rollPickaxeOreDropAmount(2, voidPick, () => 0.1) >= 5);
+
+  // 3. High-tier ores remain rare even in Depth 30
+  let totalOresD30 = 0;
+  let mythicOresD30 = 0;
+  for (let s = 1; s <= 40; s++) {
+    const cave = generateCaveFloor(30, s * 17);
+    for (const rock of cave.ores) {
+      for (const d of rock.drops) {
+        if (ORES[d.oreId].isFuel) continue;
+        totalOresD30 += d.amount;
+        if (ORES[d.oreId].rarity === 'mythical') {
+          mythicOresD30 += d.amount;
+        }
+      }
+    }
+  }
+  const mythicShare = mythicOresD30 / Math.max(1, totalOresD30);
+  assert.ok(mythicShare > 0 && mythicShare < 0.18, `mythic share on D30 was ${mythicShare}`);
+
+  // 4. Gem drops from rocks are significantly rarer, scaled up slightly by depth
+  const gemD1 = getRockGemDropChance(1);
+  const gemD15 = getRockGemDropChance(15);
+  const gemD30 = getRockGemDropChance(30);
+  assert.ok(gemD1 <= 0.025);
+  assert.ok(gemD15 > gemD1 && gemD30 > gemD15);
+  assert.ok(gemD30 <= 0.1);
+
+  // 5. Bosses have much higher HP and higher DR than normal monsters on the same depth
+  for (const depth of [5, 15, 30]) {
+    const cave = generateCaveFloor(depth, 500 + depth);
+    const boss = cave.enemies.find((e) => e.isBoss)!;
+    const mobs = cave.enemies.filter((e) => !e.isBoss);
+    const avgMobHp = mobs.reduce((s, e) => s + e.maxHp, 0) / mobs.length;
+    const mobDr = getMonsterDamageReduction(depth, false);
+    const bossDr = getMonsterDamageReduction(depth, true);
+
+    assert.ok(boss.maxHp > avgMobHp * 5, `boss HP on D${depth} (${boss.maxHp}) vs mob (${avgMobHp})`);
+    assert.ok(bossDr >= mobDr + 0.14);
+    assert.ok(Math.abs((boss.damageReduction ?? 0) - bossDr) < 1e-9);
+  }
+});

@@ -20,6 +20,7 @@ import {
   TOPAZ_CHAIN_MAX_TARGETS,
   applyCaveDefeat,
   applyCaveTreasureDefeat,
+  applyEnemyDamageReduction,
   bankSatchelToStash,
   computeMiningHit,
   computeWeaponHit,
@@ -32,6 +33,7 @@ import {
   getGemElementalDamage,
   getMonsterEssenceDrop,
   redeemSecretCode,
+  rollPickaxeOreDropAmount,
   selectLightningChainTargets,
   smeltAlloy,
   upgradeGem,
@@ -163,6 +165,7 @@ export class GameEngine {
     screenShake: true,
     soundEnabled: true,
     autoGodHit: false,
+    autoWhiteHot: false,
   };
 
   // Player
@@ -786,22 +789,66 @@ export class GameEngine {
     this.pushHud(true);
   }
 
+  public setAutoWhiteHot(enabled: boolean): void {
+    this.settings = { ...this.settings, autoWhiteHot: enabled };
+    this.saveSettings();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setEntryDepth(depth: number): void {
+    const cap = Math.min(MAX_CAVE_DEPTH, Math.max(1, this.stats.maxDepthReached));
+    this.entryDepth = Math.max(1, Math.min(cap, Math.round(depth)));
+    sound.playPickup();
+    this.showToast(`Cave rope set to Depth ${this.entryDepth}`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
   public redeemCode(rawCode: string): RedeemCodeResult {
-    const res = redeemSecretCode(rawCode, this.stash, this.settings);
+    const res = redeemSecretCode(rawCode, this.stash, this.settings, {
+      gems: this.gems,
+      essences: this.essences,
+      maxDepthReached: this.stats.maxDepthReached,
+    });
     if (res.ok) {
       this.stash = res.nextStash;
       this.settings = res.nextSettings;
+      this.gems = res.nextGems;
+      this.essences = res.nextEssences;
+      this.stats = {
+        ...this.stats,
+        maxDepthReached: Math.max(this.stats.maxDepthReached, res.nextMaxDepthReached),
+      };
       sound.muted = !this.settings.soundEnabled;
+
       if (res.code === 'ALLMINE') {
         sound.playOreBreak();
         this.saveToStorage();
+        this.showToast('ALLMINE: +99 of all ores & coal!');
       } else if (res.code === 'SMACK') {
         sound.playForgeHammer();
         this.saveSettings();
+        this.showToast('SMACK: Auto God Hit enabled!');
+      } else if (res.code === 'BURN') {
+        sound.playForgeHammer();
+        this.saveSettings();
+        this.showToast('BURN: Auto White-Hot forging enabled!');
+      } else if (res.code === 'DEEP') {
+        sound.playTransition();
+        this.saveToStorage();
+        this.showToast(`DEEP: Cave depths 1–${MAX_CAVE_DEPTH} unlocked!`);
+      } else if (res.code === 'BLING') {
+        sound.playOreBreak();
+        this.saveToStorage();
+        this.showToast('BLING: Added all elemental gems!');
+      } else if (res.code === 'GHOSTY') {
+        sound.playPickup();
+        this.saveToStorage();
+        this.showToast('GHOSTY: +999 Monster Essences!');
       }
-      this.showToast(
-        res.code === 'ALLMINE' ? 'ALLMINE: +99 of all ores & coal!' : 'SMACK: Auto God Hit enabled!',
-      );
+
       this.hudDirty = true;
       this.pushHud(true);
     }
@@ -870,6 +917,27 @@ export class GameEngine {
       this.hudDirty = true;
       this.pushHud(true);
     }
+  }
+
+  public recordForgeOverheat(salvagedAlloys: ForgedAlloy[]): void {
+    if (salvagedAlloys.length > 0) {
+      this.alloys = [...this.alloys, ...salvagedAlloys];
+    }
+    sound.playOverheatMeltdown();
+    this.spawnBurst(
+      FURNACE_TILE.x * TILE_SIZE + 16,
+      FURNACE_TILE.y * TILE_SIZE + 12,
+      28,
+      '#ef4444',
+      '#fb923c',
+    );
+    this.addTrauma(0.38);
+    this.showToast(
+      `Overheated into sludge! Salvaged ${salvagedAlloys.length} alloy${salvagedAlloys.length === 1 ? '' : 's'}.`,
+    );
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
   }
 
   public equipForgedItem(item: ForgedGearItem, playAudio = true): void {
@@ -1564,6 +1632,7 @@ export class GameEngine {
         dx,
         dy,
         isPick,
+        enemy.damageReduction ?? 0,
       );
       enemy.hp -= hit.totalDamage;
       enemy.vx += hit.knockbackVx;
@@ -1651,7 +1720,11 @@ export class GameEngine {
 
           chainTargets.forEach((chainTarget, hop) => {
             const hopMult = Math.max(0.55, 0.85 - hop * 0.1);
-            const chainDmg = Math.max(3, Math.round(hit.elementalDamage * hopMult));
+            const rawChainDmg = Math.max(3, Math.round(hit.elementalDamage * hopMult));
+            const chainDmg = applyEnemyDamageReduction(
+              rawChainDmg,
+              chainTarget.damageReduction ?? 0,
+            );
             chainTarget.hp -= chainDmg;
             chainTarget.hitFlashTimer = 0.08;
             this.lightningArcs.push({
@@ -1742,8 +1815,9 @@ export class GameEngine {
 
     for (const entry of ore.drops) {
       const oreDef = ORES[entry.oreId];
+      const finalAmount = rollPickaxeOreDropAmount(entry.amount, this.pickaxe);
       this.spawnBurst(ore.x, ore.y, 6, oreDef.color, oreDef.highlight);
-      for (let k = 0; k < entry.amount; k++) {
+      for (let k = 0; k < finalAmount; k++) {
         const ang = Math.random() * Math.PI * 2;
         const spd = 48 + Math.random() * 58;
         this.pickups.push({
@@ -1807,23 +1881,25 @@ export class GameEngine {
       });
     }
 
-    // Monsters drop Essences; bosses drop a jackpot + guaranteed elemental gem!
-    const essenceAmount = getMonsterEssenceDrop(enemy.kind, this.depth);
+    // Regular monsters rarely drop Essences; bosses always drop a jackpot + guaranteed gem!
+    const essenceAmount = getMonsterEssenceDrop(enemy.kind, this.depth, Math.random());
     const eAng = Math.random() * Math.PI * 2;
-    this.spawnBurst(enemy.x, enemy.y, enemy.isBoss ? 22 : 8, '#a855f7', '#f0abfc');
-    this.pickups.push({
-      id: this.nextEntityId++,
-      kind: 'essence',
-      oreId: 'coal',
-      x: enemy.x,
-      y: enemy.y,
-      vx: Math.cos(eAng) * 46,
-      vy: Math.sin(eAng) * 46,
-      z: 8,
-      vz: 95,
-      amount: essenceAmount,
-      age: 0,
-    });
+    if (essenceAmount > 0) {
+      this.spawnBurst(enemy.x, enemy.y, enemy.isBoss ? 22 : 8, '#a855f7', '#f0abfc');
+      this.pickups.push({
+        id: this.nextEntityId++,
+        kind: 'essence',
+        oreId: 'coal',
+        x: enemy.x,
+        y: enemy.y,
+        vx: Math.cos(eAng) * 46,
+        vy: Math.sin(eAng) * 46,
+        z: 8,
+        vz: 95,
+        amount: essenceAmount,
+        age: 0,
+      });
+    }
 
     if (enemy.isBoss) {
       const gemChoices: GemType[] = ['ruby', 'sapphire', 'emerald', 'topaz'];
@@ -2124,7 +2200,9 @@ export class GameEngine {
           e.dotTickAccum -= 0.5;
           const burnTick = hasBurn ? Math.max(1, Math.round((e.burnDps ?? 2) * 0.5)) : 0;
           const poisonTick = hasPoison ? Math.max(1, Math.round((e.poisonDps ?? 2) * 0.5)) : 0;
-          const dotTotal = burnTick + poisonTick;
+          const rawDotTotal = burnTick + poisonTick;
+          const dotTotal =
+            rawDotTotal > 0 ? applyEnemyDamageReduction(rawDotTotal, e.damageReduction ?? 0) : 0;
           if (dotTotal > 0) {
             e.hp -= dotTotal;
             e.hitFlashTimer = 0.04;
@@ -2203,8 +2281,9 @@ export class GameEngine {
             .slice(0, 2);
 
           if (targets.length > 0) {
-            const boltDmg = Math.max(12, Math.round(h.dps * 0.65));
+            const rawBoltDmg = Math.max(12, Math.round(h.dps * 0.65));
             for (const target of targets) {
+              const boltDmg = applyEnemyDamageReduction(rawBoltDmg, target.damageReduction ?? 0);
               target.hp -= boltDmg;
               target.hitFlashTimer = 0.08;
               this.lightningArcs.push({
@@ -2233,10 +2312,11 @@ export class GameEngine {
 
       if (h.tickAccum >= 0.45) {
         h.tickAccum -= 0.45;
-        const tickDmg = Math.max(2, Math.round(h.dps * 0.45));
+        const rawTickDmg = Math.max(2, Math.round(h.dps * 0.45));
         for (const e of this.enemies) {
           if (e.state === 'ko' || e.hp <= 0) continue;
           if (Math.hypot(e.x - h.x, e.y - h.y) <= h.radius + e.radius * 0.6) {
+            const tickDmg = applyEnemyDamageReduction(rawTickDmg, e.damageReduction ?? 0);
             e.hp -= tickDmg;
             e.hitFlashTimer = 0.04;
             if (h.kind === 'lava') {
@@ -3281,6 +3361,7 @@ export class GameEngine {
           }
         : null,
       lastDeathLostOres: this.lastDeathLostOres,
+      entryDepth: this.entryDepth,
       stats: { ...this.stats },
     });
   }
@@ -3302,6 +3383,7 @@ export class GameEngine {
         screenShake: parsed.screenShake ?? true,
         soundEnabled: parsed.soundEnabled ?? true,
         autoGodHit: parsed.autoGodHit ?? false,
+        autoWhiteHot: parsed.autoWhiteHot ?? false,
       };
       sound.muted = !this.settings.soundEnabled;
     } catch {

@@ -29,6 +29,7 @@ const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
   zone: 'surface',
   depth: 1,
+  entryDepth: 1,
   biomeName: 'Garden Smithy',
   hp: 100,
   maxHp: 100,
@@ -51,6 +52,7 @@ const INITIAL_HUD: HudSnapshot = {
     screenShake: true,
     soundEnabled: true,
     autoGodHit: false,
+    autoWhiteHot: false,
   },
   muted: false,
   prompt: null,
@@ -199,6 +201,11 @@ export default function App() {
     setHasSave(true);
   };
 
+  const handleOverheatForge = (salvagedAlloys: ForgedAlloy[]) => {
+    engineRef.current?.recordForgeOverheat(salvagedAlloys);
+    setHasSave(true);
+  };
+
   const handleEquipForged = (item: ForgedGearItem) => {
     engineRef.current?.equipForgedItem(item, true);
     setHasSave(true);
@@ -245,12 +252,23 @@ export default function App() {
     engineRef.current?.setAutoGodHit(enabled);
   };
 
+  const handleToggleAutoWhiteHot = (enabled: boolean) => {
+    engineRef.current?.setAutoWhiteHot(enabled);
+  };
+
+  const handleSetEntryDepth = (depth: number) => {
+    engineRef.current?.setEntryDepth(depth);
+  };
+
   const handleRedeemCode = (code: string) => {
     const res = engineRef.current?.redeemCode(code) ?? {
       ok: false,
       code: '',
       nextStash: hud.stash,
       nextSettings: hud.settings,
+      nextGems: hud.gems,
+      nextEssences: hud.essences,
+      nextMaxDepthReached: hud.stats.maxDepthReached,
       message: 'Engine not ready.',
     };
     if (res.ok) {
@@ -347,6 +365,7 @@ export default function App() {
           hud={hud}
           onStartForge={handleStartForge}
           onCompleteForge={handleCompleteForge}
+          onOverheatForge={handleOverheatForge}
           onEquipItem={handleEquipForged}
           onSwitchToFurnace={handleOpenFurnace}
           onSwitchToGems={handleOpenGems}
@@ -374,9 +393,13 @@ export default function App() {
       {hud.settingsOpen && (
         <SettingsModal
           settings={hud.settings}
+          entryDepth={hud.entryDepth ?? 1}
+          maxDepthReached={hud.stats.maxDepthReached}
           onToggleScreenShake={handleToggleScreenShake}
           onToggleSound={handleToggleSound}
           onToggleAutoGodHit={handleToggleAutoGodHit}
+          onToggleAutoWhiteHot={handleToggleAutoWhiteHot}
+          onSetEntryDepth={handleSetEntryDepth}
           onRedeemCode={handleRedeemCode}
           onClose={handleCloseSettings}
         />

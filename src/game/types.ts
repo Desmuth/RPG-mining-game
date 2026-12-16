@@ -88,6 +88,7 @@ export interface GameSettings {
   screenShake: boolean;
   soundEnabled: boolean;
   autoGodHit: boolean;
+  autoWhiteHot?: boolean;
 }
 
 export interface ForgedGearItem {
@@ -123,6 +124,24 @@ export interface ForgeStrikeResult {
   points: number;
   color: string;
   position: number;
+}
+
+export type ForgeHeatGrade =
+  | 'cold'
+  | 'tepid'
+  | 'warm'
+  | 'glowing'
+  | 'ideal'
+  | 'white_hot'
+  | 'overheat';
+
+export interface ForgeHeatResult {
+  grade: ForgeHeatGrade;
+  label: string;
+  points: number;
+  color: string;
+  heatLevel: number;
+  overheated: boolean;
 }
 
 export interface OreDef {
@@ -193,6 +212,7 @@ export interface Enemy {
   chillTimer?: number;
   freezeTimer?: number;
   dotTickAccum?: number;
+  damageReduction?: number;
   isBoss?: boolean;
   bossTitle?: string;
 }
@@ -319,5 +339,6 @@ export interface HudSnapshot {
   toastText: string | null;
   activeBoss?: { name: string; title: string; hp: number; maxHp: number } | null;
   lastDeathLostOres: number;
+  entryDepth?: number;
   stats: RunStats;
 }

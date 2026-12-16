@@ -1,7 +1,7 @@
 import React from 'react';
 import { Volume2, VolumeX, Pause, Settings } from 'lucide-react';
 import { GEMS, LEVELS_PER_REGION, ORES, ORE_ORDER, getLevelInRegion } from '../game/data';
-import { getGemElementalDamage } from '../game/logic';
+import { getGemElementalDamage, getPickaxeOreDropRateBonus } from '../game/logic';
 import type { HudSnapshot, ToolSlot } from '../game/types';
 import {
   AlloyIngotIcon,
@@ -51,6 +51,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   const gemCount = hud.zone === 'cave' ? hud.satchelGems.length : hud.gems.length;
   const weaponGem = weapon.infusedGem ? GEMS[weapon.infusedGem.type] : null;
   const weaponElemDmg = weapon.infusedGem ? getGemElementalDamage(weapon.infusedGem) : 0;
+  const pickDropBonusPct = Math.round(getPickaxeOreDropRateBonus(pickaxe) * 100);
 
   const oreStrip = (
     <div
@@ -386,6 +387,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </div>
                   <div className="text-[11px] text-[#b9afa5] font-mono-num whitespace-nowrap">
                     T{pickaxe.unlockTier} · {pickaxe.minePower} PWR
+                    {pickDropBonusPct > 0 && (
+                      <span className="text-[#4ade80]"> · +{pickDropBonusPct}% Ore</span>
+                    )}
                   </div>
                 </div>
               </button>

@@ -608,9 +608,18 @@ export const AnvilForgeStage: React.FC<AnvilForgeStageProps> = ({
       data-golden-hammer={goldenHammer ? 'true' : 'false'}
       data-last-grade={lastStrike?.grade ?? ''}
       data-slowmo={slowMoActive ? 'true' : 'false'}
-      onClick={onStrike}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        onStrike?.();
+      }}
+      onKeyDown={(e) => {
+        if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) {
+          e.preventDefault();
+          onStrike?.();
+        }
+      }}
       aria-label="Strike the anvil with your hammer"
-      className={`relative block h-40 sm:h-44 w-full border-2 overflow-hidden cursor-pointer transition-transform duration-150 ${
+      className={`relative block h-40 sm:h-44 w-full border-2 overflow-hidden cursor-pointer select-none transition-transform duration-150 ${
         slowMoActive
           ? 'border-[#fef08a] scale-[1.015] shadow-[0_0_24px_rgba(254,240,138,0.28)]'
           : goldenHammer

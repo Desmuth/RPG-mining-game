@@ -3,38 +3,49 @@ import { Flame, Sparkles, X } from 'lucide-react';
 import { FORGEABLE_ORE_ORDER, ORES, RARITY_META, RARITY_ORDER } from '../game/data';
 import { sound } from '../game/audio';
 import {
+  FORGE_HEAT_DURATION_SEC,
+  FORGE_HEAT_START,
+  FORGE_MAX_QUALITY_POINTS,
   FORGE_NEEDLE_BASE_SPEED,
   FORGE_NEEDLE_STEP_SPEED,
   FORGE_STRIKE_COUNT,
   MAX_FORGE_ORES,
   canForgeWithCrucible,
   computeForgedItem,
+  computeSludgeSalvage,
+  evaluateForgeHeat,
   evaluateForgeStrike,
+  getPickaxeOreDropRateBonus,
   getQualityLabel,
   getStrikeFxConfig,
+  stepForgeHeat,
 } from '../game/logic';
 import type {
   CrucibleIngredient,
+  ForgeHeatResult,
   ForgeStrikeResult,
+  ForgedAlloy,
   ForgedGearItem,
   GearCategory,
   HudSnapshot,
   OreId,
 } from '../game/types';
 import { AnvilForgeStage } from './AnvilForgeStage';
+import { BellowsHearthStage } from './BellowsHearthStage';
 import { AlloyIngotIcon, ArmorIcon, OreGemIcon, PickaxeIcon, SwordIcon } from './PixelIcons';
 
 interface ForgeModalProps {
   hud: HudSnapshot;
   onStartForge: (ingredients: CrucibleIngredient[]) => boolean;
   onCompleteForge: (item: ForgedGearItem) => void;
+  onOverheatForge: (salvagedAlloys: ForgedAlloy[]) => void;
   onEquipItem: (item: ForgedGearItem) => void;
   onSwitchToFurnace: () => void;
   onSwitchToGems?: () => void;
   onClose: () => void;
 }
 
-type ForgeStage = 'setup' | 'minigame' | 'result';
+type ForgeStage = 'setup' | 'heating' | 'sludge' | 'minigame' | 'result';
 
 const TEMPLATE_META: Array<{
   category: GearCategory;
@@ -50,6 +61,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   hud,
   onStartForge,
   onCompleteForge,
+  onOverheatForge,
   onEquipItem,
   onSwitchToFurnace,
   onSwitchToGems,
@@ -58,17 +70,26 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   const [stage, setStage] = useState<ForgeStage>('setup');
   const [template, setTemplate] = useState<GearCategory>('weapon');
   const [selectedIngredients, setSelectedIngredients] = useState<CrucibleIngredient[]>([]);
+  const [heatLevel, setHeatLevel] = useState(FORGE_HEAT_START);
+  const [heatTimeLeft, setHeatTimeLeft] = useState(FORGE_HEAT_DURATION_SEC);
+  const [pumpPulse, setPumpPulse] = useState(0);
+  const [heatResult, setHeatResult] = useState<ForgeHeatResult | null>(null);
+  const [sludgeAlloys, setSludgeAlloys] = useState<ForgedAlloy[]>([]);
   const [strikes, setStrikes] = useState<ForgeStrikeResult[]>([]);
   const [forgedItem, setForgedItem] = useState<ForgedGearItem | null>(null);
   const [equippedResult, setEquippedResult] = useState(false);
   const [slowMoActive, setSlowMoActive] = useState(false);
 
-  // Oscillating timing needle state (-1 .. +1)
+  // Oscillating timing needle state (-1 .. +1) & Heating vertical bar refs
   const [needlePos, setNeedlePos] = useState(0);
   const needlePosRef = useRef(0);
   const needleDirRef = useRef(1);
+  const heatLevelRef = useRef(FORGE_HEAT_START);
+  const heatTimeLeftRef = useRef(FORGE_HEAT_DURATION_SEC);
+  const heatingFinishedRef = useRef(false);
   const finishTimerRef = useRef<number | null>(null);
   const strikesRef = useRef<ForgeStrikeResult[]>([]);
+  const heatResultRef = useRef<ForgeHeatResult | null>(null);
   const forgingAlloysRef = useRef(hud.alloys);
   const slowMoRef = useRef<{ remainingMs: number; scale: number }>({ remainingMs: 0, scale: 1 });
 
@@ -124,8 +145,8 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   }, [template, selectedIngredients, hud.alloys]);
 
   const runningQuality = useMemo(
-    () => strikes.reduce((acc, s) => acc + s.points, 0),
-    [strikes],
+    () => (heatResult?.points ?? 0) + strikes.reduce((acc, s) => acc + s.points, 0),
+    [heatResult, strikes],
   );
 
   // Clean up pending finish timer on unmount
@@ -136,6 +157,72 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
       }
     };
   }, []);
+
+  const triggerOverheatSludge = useCallback(() => {
+    if (heatingFinishedRef.current) return;
+    heatingFinishedRef.current = true;
+    const salvaged = computeSludgeSalvage(selectedIngredients, forgingAlloysRef.current);
+    onOverheatForge(salvaged);
+    setSludgeAlloys(salvaged);
+    setStage('sludge');
+  }, [selectedIngredients, onOverheatForge]);
+
+  const autoWhiteHot = Boolean(hud.settings.autoWhiteHot);
+
+  const handlePump = useCallback(() => {
+    if (stage !== 'heating' || heatingFinishedRef.current) return;
+    const step = stepForgeHeat(heatLevelRef.current, 0, 1, autoWhiteHot);
+    heatLevelRef.current = step.nextHeat;
+    setHeatLevel(step.nextHeat);
+    setPumpPulse((p) => p + 1);
+    sound.playBellowsPump(step.nextHeat);
+
+    if (step.overheated) {
+      triggerOverheatSludge();
+    }
+  }, [stage, autoWhiteHot, triggerOverheatSludge]);
+
+  // Simulate 5-second heating phase with vertical bar decay & timer
+  useEffect(() => {
+    if (stage !== 'heating') return;
+
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const tick = (now: number) => {
+      if (heatingFinishedRef.current) return;
+      const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const cooled = stepForgeHeat(heatLevelRef.current, dt, 0, autoWhiteHot);
+      heatLevelRef.current = cooled.nextHeat;
+      setHeatLevel(cooled.nextHeat);
+
+      const nextTime = Math.max(0, heatTimeLeftRef.current - dt);
+      heatTimeLeftRef.current = nextTime;
+      setHeatTimeLeft(nextTime);
+
+      if (nextTime <= 0) {
+        heatingFinishedRef.current = true;
+        const result = evaluateForgeHeat(heatLevelRef.current, autoWhiteHot);
+        heatResultRef.current = result;
+        setHeatResult(result);
+        sound.playForgeStrike(
+          result.points >= 40 ? 'god' : result.points >= 20 ? 'great' : 'good',
+        );
+        needlePosRef.current = -0.88;
+        needleDirRef.current = 1;
+        setNeedlePos(-0.88);
+        setStage('minigame');
+        return;
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [stage, autoWhiteHot]);
 
   // Animate oscillating needle during active minigame strikes
   useEffect(() => {
@@ -199,7 +286,8 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     setStrikes(nextStrikes);
 
     if (nextStrikes.length >= FORGE_STRIKE_COUNT) {
-      const totalPts = nextStrikes.reduce((sum, s) => sum + s.points, 0);
+      const strikePts = nextStrikes.reduce((sum, s) => sum + s.points, 0);
+      const totalPts = (heatResultRef.current?.points ?? 0) + strikePts;
       const created = computeForgedItem(
         template,
         selectedIngredients,
@@ -218,11 +306,19 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     }
   }, [stage, template, selectedIngredients, hud.settings.autoGodHit, onCompleteForge]);
 
-  // Allow Space/Enter to strike during minigame, and Esc to close when not mid-strike
+  // Allow Space/Enter to pump or strike during active stages, and Esc to close safely
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (stage === 'heating') {
+        if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) {
+          e.preventDefault();
+          e.stopPropagation();
+          handlePump();
+        }
+        return;
+      }
       if (stage === 'minigame') {
-        if (e.code === 'Space' || e.code === 'Enter') {
+        if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) {
           e.preventDefault();
           e.stopPropagation();
           handleStrike();
@@ -231,12 +327,13 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
       }
       if (e.code === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [stage, handleStrike, onClose]);
+  }, [stage, handlePump, handleStrike, onClose]);
 
   const handleAddOre = (oreId: OreId) => {
     if (selectedIngredients.length >= MAX_FORGE_ORES) return;
@@ -262,16 +359,27 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     const started = onStartForge(selectedIngredients);
     if (!started) return;
 
+    const initialHeat = autoWhiteHot ? 0.5 : FORGE_HEAT_START;
     strikesRef.current = [];
+    heatResultRef.current = null;
     slowMoRef.current = { remainingMs: 0, scale: 1 };
+    heatLevelRef.current = initialHeat;
+    heatTimeLeftRef.current = FORGE_HEAT_DURATION_SEC;
+    heatingFinishedRef.current = false;
+
     setSlowMoActive(false);
     setStrikes([]);
+    setHeatResult(null);
+    setSludgeAlloys([]);
     setForgedItem(null);
     setEquippedResult(false);
+    setHeatLevel(initialHeat);
+    setHeatTimeLeft(FORGE_HEAT_DURATION_SEC);
+    setPumpPulse(0);
     needlePosRef.current = -0.88;
     needleDirRef.current = 1;
     setNeedlePos(-0.88);
-    setStage('minigame');
+    setStage('heating');
   };
 
   const handleEquip = () => {
@@ -283,9 +391,13 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   const handleResetToSetup = () => {
     setSelectedIngredients([]);
     strikesRef.current = [];
+    heatResultRef.current = null;
+    heatingFinishedRef.current = false;
     slowMoRef.current = { remainingMs: 0, scale: 1 };
     setSlowMoActive(false);
     setStrikes([]);
+    setHeatResult(null);
+    setSludgeAlloys([]);
     setForgedItem(null);
     setEquippedResult(false);
     setStage('setup');
@@ -306,7 +418,10 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
       return `${item.damage} DMG · ${item.range} Reach`;
     }
     if (item.category === 'pickaxe') {
-      return `${item.minePower} Mine Power · Tier ${item.unlockTier} Ores`;
+      const dropBonusPct = Math.round(getPickaxeOreDropRateBonus(item) * 100);
+      return `${item.minePower} Mine Power · Tier ${item.unlockTier}${
+        dropBonusPct > 0 ? ` · +${dropBonusPct}% Drops` : ''
+      }`;
     }
     return `${item.maxHp} Max HP · ${item.lightRadius} Light`;
   };
@@ -332,14 +447,18 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
             </h2>
             <p className="text-xs text-[#b9afa5] mt-0.5">
               {stage === 'setup' &&
-                'Load 1 to 5 ores or smelted alloys, pick a template, and hammer out custom gear.'}
+                'Load 1 to 5 ores or smelted alloys, pick a template, heat the metal, and hammer out gear.'}
+              {stage === 'heating' &&
+                'Pump the bellows for 5 seconds! Keep the heat line near the center (+40 max) without overheating.'}
+              {stage === 'sludge' &&
+                'Your crucible overheated and melted into slag — salvaged alloys have been recovered.'}
               {stage === 'minigame' &&
                 'Strike 3 times as the spark crosses the center sweet spot to raise gear quality.'}
               {stage === 'result' &&
                 'Inspect your freshly quenched gear and equip it for your next descent.'}
             </p>
           </div>
-          {stage !== 'minigame' && (
+          {stage !== 'minigame' && stage !== 'heating' && (
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
@@ -684,14 +803,271 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                       : 'bg-[#1c161d] text-[#6c625b] border-[#3a302c] cursor-not-allowed'
                   }`}
                 >
-                  {canStart ? 'Start Forging (3 Strikes)' : 'Add At Least 1 Metal'}
+                  {canStart ? 'Start Forging (Heat + 3 Strikes)' : 'Add At Least 1 Metal'}
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* STAGE 2: 3-STRIKE TIMING MINIGAME */}
+        {/* STAGE 2A: BELLOWS HEAT-UP (5 SECONDS) */}
+        {stage === 'heating' && (() => {
+          const liveHeatEval = evaluateForgeHeat(heatLevel, autoWhiteHot);
+          const heatPct = Math.max(0, Math.min(100, heatLevel * 100));
+          const workpieceCol =
+            selectedIngredients[0]?.kind === 'alloy'
+              ? (alloyById.get(selectedIngredients[0].alloyId)?.color ?? '#f59e0b')
+              : selectedIngredients[0]?.kind === 'ore'
+                ? ORES[selectedIngredients[0].oreId].color
+                : '#ea580c';
+          const workpieceHi =
+            selectedIngredients[0]?.kind === 'alloy'
+              ? (alloyById.get(selectedIngredients[0].alloyId)?.highlight ?? '#fef08a')
+              : selectedIngredients[0]?.kind === 'ore'
+                ? ORES[selectedIngredients[0].oreId].highlight
+                : '#fdba74';
+
+          return (
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto" data-testid="forge-heating">
+              {/* Top Heat Status Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-4 hearth-slot px-4 py-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="px-2 py-0.5 bg-[#451a03] border border-[#f59e0b] font-pixel text-[10px] text-[#fde68a]">
+                    STEP 1/2 · HEAT METAL
+                  </span>
+                  {autoWhiteHot && (
+                    <span
+                      data-testid="burn-active-badge"
+                      className="px-2.5 py-0.5 border border-[#fef08a]/80 bg-[#7c2d12] font-pixel text-[10px] text-[#fef08a]"
+                    >
+                      BURN: AUTO WHITE-HOT
+                    </span>
+                  )}
+                  <span className="text-xs text-[#d6cec4]">
+                    Forging{' '}
+                    <span className="font-semibold text-[#fef3c7]">
+                      {template === 'weapon'
+                        ? 'Sword'
+                        : template === 'pickaxe'
+                          ? 'Pickaxe'
+                          : 'Armor'}
+                    </span>
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-5">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#9c9188]">
+                      Time Left
+                    </div>
+                    <div
+                      data-testid="forge-heat-timer"
+                      className={`font-mono-num text-lg font-bold ${
+                        heatTimeLeft <= 1.2 ? 'text-[#fbbf24]' : 'text-[#fef3c7]'
+                      }`}
+                    >
+                      {heatTimeLeft.toFixed(1)}s
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#9c9188]">
+                      Heat Bonus
+                    </div>
+                    <div
+                      data-testid="forge-heat-points"
+                      className="font-mono-num text-lg font-bold"
+                      style={{ color: liveHeatEval.color }}
+                    >
+                      +{liveHeatEval.points} pts
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider text-[#9c9188]">
+                      Temp Zone
+                    </div>
+                    <div
+                      data-testid="forge-heat-zone"
+                      className="font-pixel text-xs"
+                      style={{ color: liveHeatEval.color }}
+                    >
+                      {liveHeatEval.label}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Interactive Hearth + Vertical Heat Gauge */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
+                {/* Left: Bellows Hearth Stage & Pump Button */}
+                <div className="md:col-span-8 flex flex-col justify-between gap-3">
+                  <BellowsHearthStage
+                    heatLevel={heatLevel}
+                    pumpPulse={pumpPulse}
+                    workpieceColor={workpieceCol}
+                    workpieceHighlight={workpieceHi}
+                    onPump={handlePump}
+                  />
+
+                  <div className="hearth-slot px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+                    <div className="text-xs text-[#d6cec4] leading-relaxed">
+                      <span className="font-semibold text-[#fde68a]">Spam to Pump, Pause to Cool:</span>{' '}
+                      Hold the heat line inside the{' '}
+                      <span className="text-[#fef08a] font-semibold">White-Hot center (+40 pts)</span>{' '}
+                      when the 5s timer hits zero. Hitting the red cap melts it into sludge!
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="forge-pump-btn"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        handlePump();
+                      }}
+                      className="w-full sm:w-auto px-6 py-3 bg-[#ea580c] hover:bg-[#f97316] active:scale-95 text-[#140e0a] font-pixel text-sm font-bold border-2 border-[#fef3c7] cursor-pointer select-none shrink-0"
+                    >
+                      Pump Bellows!
+                    </button>
+                  </div>
+                </div>
+
+                {/* Right: Vertical Heat Bar */}
+                <div className="md:col-span-4 hearth-slot p-3.5 flex items-center justify-center gap-4">
+                  <div
+                    role="meter"
+                    aria-label="Crucible vertical heat bar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(heatPct)}
+                    data-testid="forge-heat-bar"
+                    className="relative w-16 h-60 border-2 border-[#f5efe6] bg-[#140e12] overflow-hidden select-none shrink-0"
+                  >
+                    {/* Top 8%: Overheat Meltdown Danger Cap (92..100%) */}
+                    <div className="absolute inset-x-0 top-0 h-[8%] bg-[#991b1b] border-b border-[#ef4444]" />
+                    {/* 80..92%: Scorching +4 */}
+                    <div className="absolute inset-x-0 top-[8%] h-[12%] bg-[#334155]" />
+                    {/* 68..80%: Hot +10 */}
+                    <div className="absolute inset-x-0 top-[20%] h-[12%] bg-[#0369a1]" />
+                    {/* 60..68%: Glowing +20 */}
+                    <div className="absolute inset-x-0 top-[32%] h-[8%] bg-[#15803d]" />
+                    {/* 54..60%: Blazing +30 */}
+                    <div className="absolute inset-x-0 top-[40%] h-[6%] bg-[#d97706]" />
+                    {/* 46..54%: White-Hot Core +40 MAX */}
+                    <div className="absolute inset-x-0 top-[46%] h-[8%] bg-[#fef08a]" />
+                    {/* 40..46%: Blazing +30 */}
+                    <div className="absolute inset-x-0 top-[54%] h-[6%] bg-[#d97706]" />
+                    {/* 32..40%: Glowing +20 */}
+                    <div className="absolute inset-x-0 top-[60%] h-[8%] bg-[#15803d]" />
+                    {/* 20..32%: Warm +10 */}
+                    <div className="absolute inset-x-0 top-[68%] h-[12%] bg-[#0369a1]" />
+                    {/* 8..20%: Lukewarm +4 */}
+                    <div className="absolute inset-x-0 top-[80%] h-[12%] bg-[#334155]" />
+                    {/* Bottom 8%: Cold +0 */}
+                    <div className="absolute inset-x-0 bottom-0 h-[8%] bg-[#1e293b]" />
+
+                    {/* Exact 50% center sweet-spot hairline */}
+                    <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] bg-[#140e12]/80 pointer-events-none" />
+
+                    {/* Moving Horizontal Heat Indicator Line */}
+                    <div
+                      data-testid="forge-heat-needle"
+                      className="absolute inset-x-0 h-2 translate-y-1/2 bg-[#ffffff] shadow-[0_0_10px_#ffffff] border-y border-[#120e14] pointer-events-none"
+                      style={{ bottom: `${heatPct}%` }}
+                    />
+                  </div>
+
+                  {/* Vertical Zone Guide Labels */}
+                  <div className="flex flex-col justify-between h-60 text-[11px] font-mono-num py-0.5">
+                    <div className="text-[#f87171] font-bold">
+                      100% MELT!
+                      <div className="text-[10px] font-normal text-[#fca5a5]">Sludge</div>
+                    </div>
+                    <div className="text-[#4ade80]">+20 / +30</div>
+                    <div className="px-2 py-1 border border-[#fef08a]/70 bg-[#422006]/70 text-[#fef08a] font-bold">
+                      CENTER +40
+                      <div className="text-[10px] font-normal text-[#fde68a]">Max Heat Pts</div>
+                    </div>
+                    <div className="text-[#38bdf8]">+10 Warm</div>
+                    <div className="text-[#94a3b8]">0% Cold</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* STAGE 2B: OVERHEAT MELTDOWN -> SLUDGE SALVAGE */}
+        {stage === 'sludge' && (
+          <div className="p-5 sm:p-6 space-y-5 overflow-y-auto" data-testid="forge-sludge">
+            <div className="hearth-slot p-4 sm:p-5 border-[#ef4444]/80 bg-[#221216] space-y-2">
+              <div className="font-pixel text-xs uppercase tracking-wider text-[#f87171]">
+                Crucible Overheated!
+              </div>
+              <h3 className="font-pixel text-lg sm:text-xl text-[#fecaca]">
+                Melted Into Slag Sludge
+              </h3>
+              <p className="text-xs sm:text-sm text-[#e7ded3] leading-relaxed">
+                The bellows pushed the coals past 100% and melted your crucible before it could
+                be shaped. You scraped{' '}
+                <span className="font-bold text-[#fde68a]">
+                  {sludgeAlloys.length} salvaged sludge alloy
+                  {sludgeAlloys.length === 1 ? '' : 's'}
+                </span>{' '}
+                from the hearth bottom based on the metals you put in.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="font-pixel text-[11px] uppercase tracking-wider text-[#fb923c]">
+                Salvaged Alloys Added to Your Smithy Chest
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {sludgeAlloys.map((alloy) => {
+                  const meta = RARITY_META[alloy.rarity];
+                  return (
+                    <div
+                      key={alloy.id}
+                      data-testid="sludge-alloy-card"
+                      className="hearth-slot p-3 flex items-center gap-3 border-[#ea580c]/60"
+                    >
+                      <AlloyIngotIcon
+                        color={alloy.color}
+                        highlight={alloy.highlight}
+                        className="w-7 h-7 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#fef3c7] truncate">
+                          {alloy.name}
+                        </div>
+                        <div className="text-[11px] font-mono-num" style={{ color: meta.color }}>
+                          {meta.label} · T{alloy.forgeTier} · +{alloy.forgePower} Pwr
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                data-testid="sludge-try-again-btn"
+                onClick={handleResetToSetup}
+                className="px-5 py-2.5 bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] font-pixel text-xs font-bold border-2 border-[#fef3c7] cursor-pointer"
+              >
+                Forge Again
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="hearth-slot px-4 py-2.5 font-pixel text-xs text-[#fde68a] hover:border-[#f59e0b] cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STAGE 3: 3-STRIKE TIMING MINIGAME */}
         {stage === 'minigame' && (
           <div className="p-4 sm:p-5 space-y-4 overflow-y-auto" data-testid="forge-minigame">
             {/* Crucible summary + Running Quality Score */}
@@ -753,6 +1129,9 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                     }`}
                   >
                     {runningQuality >= 0 ? `+${runningQuality}` : runningQuality}
+                    <span className="text-xs font-normal text-[#9c9188]">
+                      /{FORGE_MAX_QUALITY_POINTS}
+                    </span>
                   </div>
                 </div>
                 <div>
@@ -791,8 +1170,24 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               onStrike={handleStrike}
             />
 
-            {/* 3 Strike Result Slots */}
-            <div className="grid grid-cols-3 gap-3">
+            {/* Heat Result + 3 Strike Result Slots */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="p-3 border-2 bg-[#23191e] border-[#f97316]/70 text-center">
+                <div className="text-[10px] font-pixel uppercase tracking-wider text-[#fdba74]">
+                  Heat-Up
+                </div>
+                <div className="mt-1">
+                  <div
+                    className="font-pixel text-sm"
+                    style={{ color: heatResult?.color ?? '#fde68a' }}
+                  >
+                    {heatResult?.label ?? 'Heated'}
+                  </div>
+                  <div className="font-mono-num text-xs text-[#e7ded3] mt-0.5">
+                    +{heatResult?.points ?? 0} pts
+                  </div>
+                </div>
+              </div>
               {Array.from({ length: FORGE_STRIKE_COUNT }).map((_, i) => {
                 const s = strikes[i];
                 const isCurrent = i === strikes.length;
@@ -837,7 +1232,10 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                 tabIndex={0}
                 data-testid="forge-bar"
                 aria-label="Anvil timing bar — click when the marker crosses the center"
-                onClick={handleStrike}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  handleStrike();
+                }}
                 onKeyDown={(e) => {
                   if (e.code === 'Space' || e.code === 'Enter') {
                     e.preventDefault();
@@ -905,8 +1303,11 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                 type="button"
                 data-testid="forge-strike-btn"
                 disabled={strikes.length >= FORGE_STRIKE_COUNT}
-                onClick={handleStrike}
-                className="px-8 py-3 bg-[#d97706] hover:bg-[#f59e0b] active:translate-y-0.5 text-[#140e0a] font-pixel text-sm font-bold border-2 border-[#fef3c7] cursor-pointer disabled:opacity-50"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  handleStrike();
+                }}
+                className="px-8 py-3 bg-[#d97706] hover:bg-[#f59e0b] active:translate-y-0.5 text-[#140e0a] font-pixel text-sm font-bold border-2 border-[#fef3c7] cursor-pointer disabled:opacity-50 select-none"
               >
                 {strikes.length >= FORGE_STRIKE_COUNT
                   ? 'Quenching Blade...'
@@ -916,7 +1317,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
           </div>
         )}
 
-        {/* STAGE 3: FORGED RESULT */}
+        {/* STAGE 4: FORGED RESULT */}
         {stage === 'result' && forgedItem && (
           <div className="p-5 sm:p-6 space-y-5 overflow-y-auto" data-testid="forge-result">
             <div className="hearth-slot p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -930,8 +1331,8 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                     <span className="font-mono-num">
                       {forgedItem.qualityPoints >= 0
                         ? `+${forgedItem.qualityPoints}`
-                        : forgedItem.qualityPoints}{' '}
-                      Quality Pts
+                        : forgedItem.qualityPoints}
+                      /{FORGE_MAX_QUALITY_POINTS} Quality Pts
                     </span>
                   </div>
                   <h3
@@ -962,8 +1363,19 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               </div>
             </div>
 
-            {/* 3-Strike Summary */}
-            <div className="grid grid-cols-3 gap-2.5">
+            {/* Heat + 3-Strike Summary */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="hearth-slot px-3 py-2 text-center border-[#f97316]/60">
+                <div className="text-[10px] uppercase tracking-wider text-[#fdba74]">
+                  Heat-Up
+                </div>
+                <div
+                  className="font-pixel text-xs mt-0.5"
+                  style={{ color: heatResult?.color ?? '#fde68a' }}
+                >
+                  {heatResult?.label ?? 'Heated'} (+{heatResult?.points ?? 0})
+                </div>
+              </div>
               {strikes.map((s, idx) => (
                 <div key={idx} className="hearth-slot px-3 py-2 text-center">
                   <div className="text-[10px] uppercase tracking-wider text-[#9c9188]">

@@ -5,18 +5,26 @@ import type { GameSettings } from '../game/types';
 
 interface SettingsModalProps {
   settings: GameSettings;
+  entryDepth?: number;
+  maxDepthReached?: number;
   onToggleScreenShake: (enabled: boolean) => void;
   onToggleSound: (enabled: boolean) => void;
   onToggleAutoGodHit: (enabled: boolean) => void;
+  onToggleAutoWhiteHot?: (enabled: boolean) => void;
+  onSetEntryDepth?: (depth: number) => void;
   onRedeemCode: (code: string) => RedeemCodeResult;
   onClose: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  entryDepth = 1,
+  maxDepthReached = 1,
   onToggleScreenShake,
   onToggleSound,
   onToggleAutoGodHit,
+  onToggleAutoWhiteHot,
+  onSetEntryDepth,
   onRedeemCode,
   onClose,
 }) => {
@@ -139,6 +147,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   ON
                 </button>
+              </div>
+            )}
+
+            {settings.autoWhiteHot && (
+              <div className="hearth-slot px-4 py-3 flex items-center justify-between gap-4 border-[#fb923c]">
+                <div>
+                  <div className="text-sm font-semibold text-[#fed7aa]">
+                    Auto White-Hot (BURN)
+                  </div>
+                  <div className="text-xs text-[#d6cec4]">
+                    Forging heat automatically holds steady at White-Hot (+40 pts) without overheating.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.autoWhiteHot}
+                  aria-label="Toggle auto white hot"
+                  data-testid="toggle-auto-white-hot"
+                  onClick={() => onToggleAutoWhiteHot?.(!settings.autoWhiteHot)}
+                  className="px-3.5 py-1.5 font-pixel text-xs font-bold border-2 min-w-[68px] bg-[#c2410c] border-[#fef08a] text-[#fef3c7] cursor-pointer shrink-0"
+                >
+                  ON
+                </button>
+              </div>
+            )}
+
+            {maxDepthReached > 1 && onSetEntryDepth && (
+              <div className="hearth-slot px-4 py-3 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-[#fef3c7]">
+                    Cave Starting Depth
+                  </div>
+                  <div className="text-xs text-[#b9afa5]">
+                    Choose which unlocked floor (1 to {maxDepthReached}) to enter from the cave ladder.
+                  </div>
+                </div>
+                <select
+                  aria-label="Cave starting depth"
+                  data-testid="entry-depth-select"
+                  value={Math.min(maxDepthReached, Math.max(1, entryDepth))}
+                  onChange={(e) => onSetEntryDepth(Number(e.target.value))}
+                  className="px-2.5 py-1.5 bg-[#141016] border-2 border-[#f59e0b]/80 font-mono-num text-xs font-bold text-[#fef3c7] cursor-pointer shrink-0"
+                >
+                  {Array.from({ length: maxDepthReached }, (_, i) => i + 1).map((d) => (
+                    <option key={d} value={d}>
+                      Depth {d}
+                      {d % 5 === 0 ? ' (Boss)' : ''}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
           </div>

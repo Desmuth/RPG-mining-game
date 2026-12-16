@@ -753,7 +753,99 @@ export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
     speed: 96,
     drops: ['starcore', 'astralite', 'voidium', 'mythril'],
   },
+  // Ridiculous Bosses (every 5 levels: 5, 10, 15, 20, 25, 30)
+  mole_king: {
+    kind: 'mole_king',
+    name: 'Giant Mole King',
+    policy: 'charger',
+    radius: 22,
+    maxHp: 240,
+    damage: 20,
+    speed: 82,
+    drops: ['copper', 'tin', 'zinc', 'iron'],
+  },
+  haywire_lawnmower: {
+    kind: 'haywire_lawnmower',
+    name: 'Haywire Lawnmower',
+    policy: 'charger',
+    radius: 22,
+    maxHp: 420,
+    damage: 28,
+    speed: 98,
+    drops: ['iron', 'nickel', 'cobalt', 'coal'],
+  },
+  toaster_overlord: {
+    kind: 'toaster_overlord',
+    name: 'Supreme Toaster Overlord',
+    policy: 'ranged_kiter',
+    radius: 22,
+    maxHp: 640,
+    damage: 34,
+    speed: 80,
+    drops: ['silver', 'platinum', 'titanium', 'gold'],
+  },
+  disco_skeleton: {
+    kind: 'disco_skeleton',
+    name: 'Disco Skeleton DJ',
+    policy: 'orbiter',
+    radius: 22,
+    maxHp: 920,
+    damage: 42,
+    speed: 112,
+    drops: ['gold', 'orichalcum', 'palladium', 'mythril'],
+  },
+  knit_mech: {
+    kind: 'knit_mech',
+    name: "Grandma's Knit-Mech",
+    policy: 'hop_chaser',
+    radius: 24,
+    maxHp: 1320,
+    damage: 52,
+    speed: 90,
+    drops: ['emberite', 'mythril', 'adamantite', 'solarite'],
+  },
+  cosmic_duck: {
+    kind: 'cosmic_duck',
+    name: 'Cosmic Duck Emperor',
+    policy: 'ranged_kiter',
+    radius: 24,
+    maxHp: 1850,
+    damage: 62,
+    speed: 102,
+    drops: ['starcore', 'astralite', 'voidium', 'solarite'],
+  },
 };
+
+export const BOSS_DEPTH_INTERVAL = 5;
+
+export const BOSS_SCHEDULE: Record<number, EnemyKind> = {
+  5: 'mole_king',
+  10: 'haywire_lawnmower',
+  15: 'toaster_overlord',
+  20: 'disco_skeleton',
+  25: 'knit_mech',
+  30: 'cosmic_duck',
+};
+
+export const BOSS_TITLES: Partial<Record<EnemyKind, string>> = {
+  mole_king: 'Lord of Garden Burrows',
+  haywire_lawnmower: 'Unleashed 2-Stroke Menace',
+  toaster_overlord: 'Burns Your Bagels Forever',
+  disco_skeleton: 'Ruler of the Under-Groove',
+  knit_mech: '500lbs of Tactical Yarn',
+  cosmic_duck: 'Supreme Quack of the Abyss',
+};
+
+export function getBossKindForDepth(depth: number): EnemyKind | null {
+  if (depth < BOSS_DEPTH_INTERVAL || depth % BOSS_DEPTH_INTERVAL !== 0) {
+    return null;
+  }
+  return BOSS_SCHEDULE[depth] ?? 'cosmic_duck';
+}
+
+export function isBossDepth(depth: number): boolean {
+  return getBossKindForDepth(depth) !== null;
+}
 
 export function getRegionIndexForDepth(depth: number): number {
   const safeDepth = Math.max(1, Math.min(MAX_CAVE_DEPTH, depth));

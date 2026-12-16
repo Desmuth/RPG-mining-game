@@ -524,6 +524,215 @@ export function getEnemySprite(kind: EnemyKind, frame: 0 | 1): HTMLCanvasElement
           },
         );
       }
+      case 'mole_king': {
+        const clawsUp = frame === 0;
+        const rows = [
+          '......oo..oo..oo....',
+          '.....oGGooGGoGGGo...',
+          '.....oGRGGGGGRGGo...',
+          '.....oGGGGGGGGGGo...',
+          '....oobbbbbbbbbboo..',
+          '...obbBBBBBBBBBBbbo.',
+          '..obBBBBbBBBBbBBBBbo',
+          '..obBBeBBBBBBBBeBBbo',
+          '..obBBBBoppppOBBBBbo',
+          '..obBBBoPppppPoBBBbo',
+          '.oobBBBBoPPPPoBBBBbo',
+          clawsUp ? 'oCCobBBBBBBBBBBBBbo.' : '.oobBBBBBBBBBBBBboCC',
+          clawsUp ? 'oCCobBBbBBBBBBbBBbo.' : '..obBBbBBBBBBbBBboCC',
+          '.ooobBddddddddddBboo',
+          '...oobddddddddddboo.',
+          '....ooBBBBBBBBBBoo..',
+          '....oobbo....obboo..',
+          '....oCCo......oCCo..',
+          '.....oo........oo...',
+          '....................',
+        ];
+        return makePixelCanvas(rows, {
+          o: '#140c0a',
+          G: '#facc15',
+          R: '#ef4444',
+          b: '#78350f',
+          B: '#92400e',
+          d: '#451a03',
+          e: '#fef08a',
+          p: '#f472b6',
+          P: '#fbcfe8',
+          O: '#140c0a',
+          C: '#e2e8f0',
+        });
+      }
+      case 'haywire_lawnmower': {
+        const bladeRow = frame === 0 ? '..oSS..SS..SS..SSo..' : '..ooSS..SS..SS..SSo.';
+        const rows = [
+          '..............oooo..',
+          '.............oSSSSo.',
+          '............oSSooSSo',
+          '...........oSSo.....',
+          '..........oSSo......',
+          '....oooooooSSo......',
+          '...oGGGGGGGGGo......',
+          '..oGGGGGGGGGGoo.....',
+          '..oGGGGGGooRRRRoo...',
+          '..ooooooooRRRRRRRRo.',
+          '..oRRRRRRRRRYYRRYYRo',
+          '.oRRRRRRRRRRRRRRRRRo',
+          '.oRRRRRRRRRRRRRRRRRo',
+          '.oWWooooRRRRRRRoooo.',
+          '.oWBBWoRRRRRRRRWBBWo',
+          '.oBBBBooSSSSSSooBBBo',
+          '..oooo..oooooo..ooo.',
+          bladeRow,
+          '....................',
+          '....................',
+        ];
+        return makePixelCanvas(rows, {
+          o: '#111116',
+          R: '#dc2626',
+          Y: '#fde047',
+          S: '#cbd5e1',
+          G: '#16a34a',
+          W: '#334155',
+          B: '#94a3b8',
+        });
+      }
+      case 'toaster_overlord': {
+        const toastOffset = frame === 0;
+        const rows = [
+          toastOffset ? '...oooo......oooo...' : '....................',
+          toastOffset ? '..oTTTTbo...obTTTTo.' : '...oooo......oooo...',
+          toastOffset ? '..oTTTTbo...obTTTTo.' : '..oTTTTbo...obTTTTo.',
+          '..oooooooo.oooooooo.',
+          '..oSSSSSSSSSSSSSSSo.',
+          '.oSHHHSSSSSSSSSSSHSo',
+          '.oSHHSSSSSSSSSSSSSSo',
+          '.oSSSSooSSSSSSooSSSo',
+          '.oSSSoRRoSSSSoRRoSSo',
+          '.oSSSSooSSSSSSooSSSo',
+          '.oSSSSSSSSSSSSSSSSSo',
+          '.oSSSoOOOOOOOOoSSSSo',
+          '.oSSSoOFFFFFFOoSSSSo',
+          '.oSSSoOOOOOOOOoSSSSo',
+          '.oSSSSSSddddddSSSSSo',
+          '..ooooooooooooooooo.',
+          '...oMMo........oMMo.',
+          '...oMMo........oMMo.',
+          '....oo..........oo..',
+          '....................',
+        ];
+        return makePixelCanvas(rows, {
+          o: '#0f1014',
+          T: '#f59e0b',
+          b: '#78350f',
+          S: '#94a3b8',
+          H: '#f8fafc',
+          d: '#475569',
+          R: '#ef4444',
+          O: '#1e293b',
+          F: '#f97316',
+          M: '#334155',
+        });
+      }
+      case 'disco_skeleton': {
+        const groove = frame === 0;
+        const rows = [
+          '.....oooooooooo.....',
+          '...ooMMMMMMMMMMoo...',
+          '..oMMGMMMMMMMMGMMo..',
+          '..oMMMMMMCCMMMMMMo..',
+          '..ooMMMWWWWWWWMMoo..',
+          '...ooWWWWWWWWWWoo...',
+          '....oWWCCCCCCWWo....',
+          '....oWCCCCCCCCWo....',
+          '.....oWWWWWWWWo.....',
+          '.....ooWWooWWoo.....',
+          '......oooooooo......',
+          groove ? '..oo..oWWWWWWo..oo..' : '....oooWWWWWWooo....',
+          groove ? '.oWWooWWoWWoWWooWWo.' : '...oWWoWWoWWoWWoWWo.',
+          '.oWWo.oWWWWWWo.oWWo.',
+          '..oo...oWWWWo...oo..',
+          '.......oW..Wo.......',
+          '......oWW..WWo......',
+          '......oWW..WWo......',
+          '......ooo..ooo......',
+          '....................',
+        ];
+        return makePixelCanvas(rows, {
+          o: '#120b1a',
+          M: '#d946ef',
+          G: '#facc15',
+          C: '#22d3ee',
+          W: '#f1f5f9',
+        });
+      }
+      case 'knit_mech': {
+        const step = frame === 0;
+        const rows = [
+          '.oo..............oo.',
+          'oNNo....oooo....oNNo',
+          '.oNNo.ooPPPPoo.oNNo.',
+          '..oNNoPPPPPPPPoNNo..',
+          '...ooPPPGGGGPPPoo...',
+          '..oPPPPGCCCCCCPPPo..',
+          '..oPPPPGCCCCCCPPPo..',
+          '..oPPPPGGGGGGPPPPo..',
+          '.oPPPPPPPPPPPPPPPPo.',
+          '.oPPLLLLPPPPLLLLPPo.',
+          '.oPPPPPPPPPPPPPPPPo.',
+          '..oPPPLLLLPPPPLLPPo.',
+          '..oPPPPPPPPPPPPPPPo.',
+          '...ooPPPPPPPPPPoo...',
+          '....oPPPo..oPPPo....',
+          step ? '...oPPPPo..oPPPPo...' : '..oPPPPo....oPPPPo..',
+          step ? '...oBBBBo..oBBBBo...' : '..oBBBBo....oBBBBo..',
+          step ? '...ooooo....ooooo...' : '..ooooo......ooooo..',
+          '....................',
+          '....................',
+        ];
+        return makePixelCanvas(rows, {
+          o: '#1a0c16',
+          N: '#d97706',
+          P: '#f472b6',
+          L: '#db2777',
+          G: '#fde047',
+          C: '#38bdf8',
+          B: '#6d28d9',
+        });
+      }
+      case 'cosmic_duck': {
+        const wing = frame === 0;
+        const rows = [
+          '......oo..oo..oo....',
+          '.....oGGooGGoGGGo...',
+          '.....oGMGGGGGMGGo...',
+          '.....oGGGGGGGGGGo...',
+          '....ooPPPPPPPPPPoo..',
+          '...oPPPPPPPPPPPPPPo.',
+          '..oPPPRRPPPPPRRPPPo.',
+          '..oPPPRRPPPPPRRPPPo.',
+          '..oPPPPPPPPooOOOOOo.',
+          '..oPPPPPPPoOOOOOOOo.',
+          '...ooPPPPPoOOOOOOo..',
+          wing ? '.oo..oPPPPPPoooo....' : '...oooPPPPPPoooo....',
+          wing ? 'oPPPoPPPPPPGGGGPPo..' : '..oPPoPPPPPPGGGGPPo.',
+          '.oPPPPPPPPPPSSSPPPo.',
+          '.oPPPPPPPPPPPPPPPPo.',
+          '..ooPPPPPPPPPPPPoo..',
+          '....ooOOooooOOoo....',
+          '...oOOOOo..oOOOOo...',
+          '....oooo....oooo....',
+          '....................',
+        ];
+        return makePixelCanvas(rows, {
+          o: '#12081f',
+          G: '#facc15',
+          M: '#e879f9',
+          P: '#7e22ce',
+          R: '#f43f5e',
+          O: '#fb923c',
+          S: '#fef08a',
+        });
+      }
     }
   });
 }

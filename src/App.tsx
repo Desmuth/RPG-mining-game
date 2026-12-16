@@ -55,6 +55,7 @@ const INITIAL_HUD: HudSnapshot = {
   muted: false,
   prompt: null,
   toastText: null,
+  activeBoss: null,
   lastDeathLostOres: 0,
   stats: {
     maxDepthReached: 1,

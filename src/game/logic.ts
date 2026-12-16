@@ -1,4 +1,5 @@
 import {
+  BOSS_TITLES,
   EMPTY_INVENTORY,
   ENEMY_CONFIGS,
   GEMS,
@@ -11,6 +12,7 @@ import {
   RARITY_META,
   TILE_SIZE,
   getBiomeForDepth,
+  getBossKindForDepth,
   getLevelInRegion,
 } from './data';
 import type {
@@ -55,6 +57,8 @@ export function getTotalOres(stash: OreInventory, satchel: OreInventory): OreInv
 
 export const MAX_FORGE_ORES = 5;
 export const FORGE_STRIKE_COUNT = 3;
+export const FORGE_NEEDLE_BASE_SPEED = 1.85;
+export const FORGE_NEEDLE_STEP_SPEED = 0.3;
 export const ALLOY_ORE_COUNT = 3;
 export const ALLOY_COAL_COST = 1;
 
@@ -779,6 +783,9 @@ export function evolveWeaponInfusedGem(
 }
 
 export function getMonsterEssenceDrop(kind: EnemyKind, depth: number): number {
+  if (BOSS_TITLES[kind]) {
+    return 6 + Math.max(1, Math.floor(depth / 5)) * 3;
+  }
   if (depth >= 21) return kind === 'obsidian_golem' || kind === 'crystal_wraith' ? 3 : 2;
   if (depth >= 11) return 2;
   if (kind === 'beetle' || kind === 'spore_caster') return 2;
@@ -1238,6 +1245,46 @@ export function generateCaveFloor(depth: number, seed: number): GeneratedCave {
       orbitAngle: rng() * Math.PI * 2,
       koTimer: 0,
       hasToken: false,
+    });
+  }
+
+  // Every 5 levels down (5, 10, 15, 20, 25, 30) spawn a ridiculous Boss guarding the depths!
+  const bossKind = getBossKindForDepth(depth);
+  if (bossKind) {
+    const bossCfg = ENEMY_CONFIGS[bossKind];
+    const bossSpotPool = floorCandidates
+      .filter((c) => c.d >= 8 && !occupied.has(c.ty * width + c.tx))
+      .sort(
+        (a, b) =>
+          Math.hypot(a.tx - ladderDownX, a.ty - ladderDownY) -
+          Math.hypot(b.tx - ladderDownX, b.ty - ladderDownY),
+      );
+    const bossSpot = bossSpotPool[0] ?? floorCandidates[0] ?? { tx: ladderDownX, ty: ladderDownY };
+    enemies.push({
+      id: nextEnemyId++,
+      kind: bossKind,
+      name: bossCfg.name,
+      policy: bossCfg.policy,
+      x: bossSpot.tx * TILE_SIZE + TILE_SIZE / 2,
+      y: bossSpot.ty * TILE_SIZE + TILE_SIZE / 2,
+      vx: 0,
+      vy: 0,
+      radius: bossCfg.radius,
+      hp: bossCfg.maxHp,
+      maxHp: bossCfg.maxHp,
+      damage: bossCfg.damage,
+      speed: bossCfg.speed,
+      state: 'idle',
+      stateTimer: 0.4,
+      hitFlashTimer: 0,
+      facing: -1,
+      dirX: -1,
+      dirY: 0,
+      orbitAngle: 0,
+      koTimer: 0,
+      hasToken: false,
+      isBoss: true,
+      bossTitle: BOSS_TITLES[bossKind] ?? 'Menace of the Depths',
     });
   }
 

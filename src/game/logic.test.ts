@@ -14,7 +14,9 @@ import {
   STARTER_PICKAXE,
   STARTER_WEAPON,
   getBiomeForDepth,
+  getBossKindForDepth,
   getLevelInRegion,
+  isBossDepth,
 } from './data';
 import {
   applyCaveDefeat,
@@ -44,6 +46,8 @@ import {
   smeltAlloy,
   upgradeGem,
   upgradeWeaponInfusedGem,
+  FORGE_NEEDLE_BASE_SPEED,
+  FORGE_NEEDLE_STEP_SPEED,
   GEM_EVOLVE_COST,
   GEM_EVOLVED_ELEMENTAL_DAMAGE,
   TOPAZ_CHAIN_MAX_TARGETS,
@@ -536,5 +540,37 @@ test('normal Topaz chains lightning up to 4 enemies and Gamma Topaz summons a th
     [2, 3, 4, 5],
   );
 });
+
+test('forging line speed is tuned slower and every 5th cave level spawns a boss', () => {
+  assert.ok(FORGE_NEEDLE_BASE_SPEED < 2.1);
+  assert.ok(FORGE_NEEDLE_STEP_SPEED <= 0.35);
+
+  for (const d of [1, 4, 6, 9, 11, 29]) {
+    assert.equal(isBossDepth(d), false);
+    const floor = generateCaveFloor(d, 555 + d);
+    assert.equal(floor.enemies.some((e) => e.isBoss), false);
+  }
+
+  const expectedBosses: Record<number, string> = {
+    5: 'mole_king',
+    10: 'haywire_lawnmower',
+    15: 'toaster_overlord',
+    20: 'disco_skeleton',
+    25: 'knit_mech',
+    30: 'cosmic_duck',
+  };
+
+  for (const [depthStr, expectedKind] of Object.entries(expectedBosses)) {
+    const depth = Number(depthStr);
+    assert.equal(isBossDepth(depth), true);
+    assert.equal(getBossKindForDepth(depth), expectedKind);
+    const floor = generateCaveFloor(depth, 900 + depth);
+    const bosses = floor.enemies.filter((e) => e.isBoss);
+    assert.equal(bosses.length, 1);
+    assert.equal(bosses[0].kind, expectedKind);
+    assert.ok(getMonsterEssenceDrop(bosses[0].kind, depth) >= 9);
+  }
+});
+
 
 

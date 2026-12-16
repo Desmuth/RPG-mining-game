@@ -1089,7 +1089,13 @@ export class GameEngine {
     sound.playTransition();
     const biome = getBiomeForDepth(clampedDepth);
     const levelInRegion = getLevelInRegion(clampedDepth);
-    this.showToast(`Depth ${clampedDepth} (Lv ${levelInRegion}/${LEVELS_PER_REGION}) · ${biome.name}`);
+    const boss = this.enemies.find((e) => e.isBoss);
+    if (boss) {
+      this.addTrauma(0.32);
+      this.showToast(`BOSS FLOOR (Depth ${clampedDepth}): ${boss.name}!`);
+    } else {
+      this.showToast(`Depth ${clampedDepth} (Lv ${levelInRegion}/${LEVELS_PER_REGION}) · ${biome.name}`);
+    }
     this.saveToStorage();
     this.hudDirty = true;
     this.pushHud(true);
@@ -1781,26 +1787,30 @@ export class GameEngine {
 
   private dropMonsterLoot(enemy: Enemy): void {
     const cfg = ENEMY_CONFIGS[enemy.kind];
-    const oreId = cfg.drops[Math.floor(Math.random() * cfg.drops.length)];
-    const ang = Math.random() * Math.PI * 2;
-    this.pickups.push({
-      id: this.nextEntityId++,
-      kind: 'ore',
-      oreId,
-      x: enemy.x,
-      y: enemy.y,
-      vx: Math.cos(ang) * 40,
-      vy: Math.sin(ang) * 40,
-      z: 6,
-      vz: 80,
-      amount: 1,
-      age: 0,
-    });
+    const oreDrops = enemy.isBoss ? 5 : 1;
+    for (let i = 0; i < oreDrops; i++) {
+      const oreId = cfg.drops[Math.floor(Math.random() * cfg.drops.length)];
+      const ang = Math.random() * Math.PI * 2;
+      const spd = enemy.isBoss ? 55 + Math.random() * 45 : 40;
+      this.pickups.push({
+        id: this.nextEntityId++,
+        kind: 'ore',
+        oreId,
+        x: enemy.x,
+        y: enemy.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        z: 6,
+        vz: 80 + Math.random() * 35,
+        amount: 1,
+        age: 0,
+      });
+    }
 
-    // Monsters always drop Essences used to level up elemental gems
+    // Monsters drop Essences; bosses drop a jackpot + guaranteed elemental gem!
     const essenceAmount = getMonsterEssenceDrop(enemy.kind, this.depth);
-    const eAng = ang + Math.PI * 0.85;
-    this.spawnBurst(enemy.x, enemy.y, 8, '#a855f7', '#f0abfc');
+    const eAng = Math.random() * Math.PI * 2;
+    this.spawnBurst(enemy.x, enemy.y, enemy.isBoss ? 22 : 8, '#a855f7', '#f0abfc');
     this.pickups.push({
       id: this.nextEntityId++,
       kind: 'essence',
@@ -1814,6 +1824,29 @@ export class GameEngine {
       amount: essenceAmount,
       age: 0,
     });
+
+    if (enemy.isBoss) {
+      const gemChoices: GemType[] = ['ruby', 'sapphire', 'emerald', 'topaz'];
+      const gemDrop = gemChoices[Math.floor(Math.random() * gemChoices.length)];
+      const gemDef = GEMS[gemDrop];
+      this.spawnBurst(enemy.x, enemy.y, 18, gemDef.color, gemDef.highlight);
+      this.pickups.push({
+        id: this.nextEntityId++,
+        kind: 'gem',
+        oreId: 'coal',
+        gemType: gemDrop,
+        gemLevel: 1,
+        x: enemy.x,
+        y: enemy.y,
+        vx: Math.cos(eAng + 1.5) * 52,
+        vy: Math.sin(eAng + 1.5) * 52,
+        z: 10,
+        vz: 115,
+        amount: 1,
+        age: 0,
+      });
+      this.showToast(`DEFEATED ${enemy.name}!`);
+    }
   }
 
   private updateOres(dt: number): void {
@@ -1919,7 +1952,7 @@ export class GameEngine {
       } else {
         if (Math.abs(dx) > 3) e.facing = dx > 0 ? 1 : -1;
 
-        const aggroRange = 290;
+        const aggroRange = e.isBoss ? 360 : 290;
         e.stateTimer -= dt;
 
         if (dist > aggroRange) {
@@ -2036,20 +2069,33 @@ export class GameEngine {
             e.vx *= Math.pow(0.03, dt);
             e.vy *= Math.pow(0.03, dt);
             if (e.stateTimer <= 0) {
-              this.projectiles.push({
-                id: this.nextEntityId++,
-                x: e.x + e.dirX * 12,
-                y: e.y + e.dirY * 12,
-                vx: e.dirX * 185,
-                vy: e.dirY * 185,
-                radius: 5,
-                damage: e.damage,
-                color: e.kind === 'crystal_wraith' ? '#c084fc' : '#22d3ee',
-                life: 2.2,
-                fromPlayer: false,
-              });
+              const projColor =
+                e.kind === 'toaster_overlord'
+                  ? '#fb923c'
+                  : e.kind === 'cosmic_duck'
+                    ? '#fde047'
+                    : e.kind === 'crystal_wraith'
+                      ? '#c084fc'
+                      : '#22d3ee';
+              const offsets = e.kind === 'cosmic_duck' ? [-0.22, 0.22] : [0];
+              const baseAngle = Math.atan2(e.dirY, e.dirX);
+              for (const angleOff of offsets) {
+                const a = baseAngle + angleOff;
+                this.projectiles.push({
+                  id: this.nextEntityId++,
+                  x: e.x + Math.cos(a) * 14,
+                  y: e.y + Math.sin(a) * 14,
+                  vx: Math.cos(a) * (e.isBoss ? 205 : 185),
+                  vy: Math.sin(a) * (e.isBoss ? 205 : 185),
+                  radius: e.isBoss ? 7 : 5,
+                  damage: e.damage,
+                  color: projColor,
+                  life: 2.3,
+                  fromPlayer: false,
+                });
+              }
               e.state = 'recover';
-              e.stateTimer = 1.25;
+              e.stateTimer = e.isBoss ? 1.05 : 1.25;
             }
           } else if (e.state === 'recover') {
             e.vx *= Math.pow(0.06, dt);
@@ -2847,11 +2893,22 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Enemies
+    // Enemies & Depth-5 Bosses
     for (const e of this.enemies) {
       const frame: 0 | 1 = Math.floor(this.elapsed * 5 + e.id) % 2 === 0 ? 0 : 1;
       const sprite = getEnemySprite(e.kind, frame);
-      const size = e.kind === 'obsidian_golem' ? 36 : 28;
+      const size = e.isBoss ? 50 : e.kind === 'obsidian_golem' ? 36 : 28;
+
+      if (e.isBoss && e.state !== 'ko') {
+        const pulse = 1 + Math.sin(this.elapsed * 6) * 0.08;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(e.x, e.y + 10, 22 * pulse, 12 * pulse, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // Telegraph visuals before dangerous hits
       if (e.state === 'windup') {
@@ -2920,13 +2977,13 @@ export class GameEngine {
       }
 
       // Enemy HP bar
-      if (e.state !== 'ko' && e.hp < e.maxHp) {
-        const w = 24;
+      if (e.state !== 'ko' && (e.hp < e.maxHp || e.isBoss)) {
+        const w = e.isBoss ? 40 : 24;
         const ratio = Math.max(0, e.hp / e.maxHp);
         ctx.fillStyle = '#09090b';
-        ctx.fillRect(Math.round(e.x - w / 2), Math.round(e.y - size / 2 - 5), w, 4);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(Math.round(e.x - w / 2 + 1), Math.round(e.y - size / 2 - 4), Math.round((w - 2) * ratio), 2);
+        ctx.fillRect(Math.round(e.x - w / 2), Math.round(e.y - size / 2 - 5), w, e.isBoss ? 5 : 4);
+        ctx.fillStyle = e.isBoss ? '#facc15' : '#ef4444';
+        ctx.fillRect(Math.round(e.x - w / 2 + 1), Math.round(e.y - size / 2 - 4), Math.round((w - 2) * ratio), e.isBoss ? 3 : 2);
       }
     }
 
@@ -3185,6 +3242,10 @@ export class GameEngine {
     this.lastHudPush = this.elapsed;
 
     const biome = getBiomeForDepth(this.depth);
+    const livingBoss =
+      this.zone === 'cave'
+        ? this.enemies.find((e) => e.isBoss && e.state !== 'ko' && e.hp > 0)
+        : undefined;
     this.onHudUpdate({
       phase: this.phase,
       zone: this.zone,
@@ -3211,6 +3272,14 @@ export class GameEngine {
       muted: sound.muted,
       prompt: this.getCurrentPrompt(),
       toastText: this.toastText,
+      activeBoss: livingBoss
+        ? {
+            name: livingBoss.name,
+            title: livingBoss.bossTitle ?? '',
+            hp: Math.max(0, Math.ceil(livingBoss.hp)),
+            maxHp: livingBoss.maxHp,
+          }
+        : null,
       lastDeathLostOres: this.lastDeathLostOres,
       stats: { ...this.stats },
     });

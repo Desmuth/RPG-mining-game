@@ -151,7 +151,13 @@ export type EnemyKind =
   | 'spore_caster'
   | 'magma_imp'
   | 'obsidian_golem'
-  | 'crystal_wraith';
+  | 'crystal_wraith'
+  | 'mole_king'
+  | 'haywire_lawnmower'
+  | 'toaster_overlord'
+  | 'disco_skeleton'
+  | 'knit_mech'
+  | 'cosmic_duck';
 
 export type EnemyPolicy = 'hop_chaser' | 'orbiter' | 'charger' | 'ranged_kiter';
 
@@ -187,6 +193,8 @@ export interface Enemy {
   chillTimer?: number;
   freezeTimer?: number;
   dotTickAccum?: number;
+  isBoss?: boolean;
+  bossTitle?: string;
 }
 
 export interface OreDropEntry {
@@ -309,6 +317,7 @@ export interface HudSnapshot {
   muted: boolean;
   prompt: InteractionPrompt | null;
   toastText: string | null;
+  activeBoss?: { name: string; title: string; hp: number; maxHp: number } | null;
   lastDeathLostOres: number;
   stats: RunStats;
 }

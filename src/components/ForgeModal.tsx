@@ -3,6 +3,8 @@ import { Flame, Sparkles, X } from 'lucide-react';
 import { FORGEABLE_ORE_ORDER, ORES, RARITY_META, RARITY_ORDER } from '../game/data';
 import { sound } from '../game/audio';
 import {
+  FORGE_NEEDLE_BASE_SPEED,
+  FORGE_NEEDLE_STEP_SPEED,
   FORGE_STRIKE_COUNT,
   MAX_FORGE_ORES,
   canForgeWithCrucible,
@@ -158,8 +160,9 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
       const dt = realDt * timeScale;
 
       if (strikesRef.current.length < FORGE_STRIKE_COUNT) {
-        // Half-cycles per second (speed ramps gently on strikes 2 and 3)
-        const speed = 2.4 + strikesRef.current.length * 0.45;
+        // Half-cycles per second (slightly slower for readable timing, gentle ramp per strike)
+        const speed =
+          FORGE_NEEDLE_BASE_SPEED + strikesRef.current.length * FORGE_NEEDLE_STEP_SPEED;
         let next = needlePosRef.current + needleDirRef.current * speed * dt;
         if (next >= 1) {
           next = 2 - next;

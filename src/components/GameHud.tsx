@@ -258,9 +258,43 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
+      {/* Boss Health Bar on every 5th cave level */}
+      {hud.zone === 'cave' && hud.activeBoss && (
+        <div
+          data-testid="boss-health-bar"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-20 hearth-panel px-3.5 py-2 w-[min(360px,56vw)] pointer-events-none"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="font-pixel text-[11px] sm:text-xs text-[#fde047] truncate">
+              {hud.activeBoss.name}
+            </span>
+            <span className="font-mono-num text-[11px] font-bold text-[#fef3c7] shrink-0">
+              {hud.activeBoss.hp}/{hud.activeBoss.maxHp}
+            </span>
+          </div>
+          {hud.activeBoss.title && (
+            <div className="text-[10px] text-[#d6cec4] truncate mt-0.5">
+              {hud.activeBoss.title}
+            </div>
+          )}
+          <div className="h-2.5 w-full bg-[#130e14] border border-[#594a42] mt-1.5 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-[#dc2626] via-[#f97316] to-[#facc15] transition-all duration-150"
+              style={{
+                width: `${Math.max(0, Math.min(100, (hud.activeBoss.hp / Math.max(1, hud.activeBoss.maxHp)) * 100))}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Transient Event Toast (pinned top-center so central playfield stays clear) */}
       {hud.toastText && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-1.5 text-xs font-pixel text-[#fde68a] pixel-text-shadow pointer-events-none whitespace-nowrap">
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-1.5 text-xs font-pixel text-[#fde68a] pixel-text-shadow pointer-events-none whitespace-nowrap ${
+            hud.zone === 'cave' && hud.activeBoss ? 'top-20' : 'top-4'
+          }`}
+        >
           {hud.toastText}
         </div>
       )}

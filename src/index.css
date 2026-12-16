@@ -7,6 +7,25 @@
     --font-mono: 'JetBrains Mono', monospace;
   }
 
+  *,
+  *::before,
+  *::after {
+    touch-action: manipulation !important;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .touch-none {
+    touch-action: none !important;
+  }
+
+  input,
+  textarea {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
   html,
   body,
   #root {
@@ -16,8 +35,6 @@
     padding: 0;
     overflow: hidden;
     overscroll-behavior: none;
-    touch-action: manipulation;
-    -webkit-user-select: none;
     font-family: var(--font-sans);
     background-color: #121015;
     color: #f5efe6;

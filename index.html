@@ -22,8 +22,29 @@
       rel="stylesheet"
     />
   </head>
-  <body data-state="title" class="bg-[#121015] text-[#f5efe6] overflow-hidden select-none" style="touch-action: manipulation;">
+  <body data-state="title" class="bg-[#121015] text-[#f5efe6] overflow-hidden select-none">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      let lastTouchEnd = 0;
+      document.addEventListener(
+        'touchend',
+        function (e) {
+          const now = Date.now();
+          if (now - lastTouchEnd <= 300) {
+            e.preventDefault();
+          }
+          lastTouchEnd = now;
+        },
+        { passive: false }
+      );
+      document.addEventListener(
+        'gesturestart',
+        function (e) {
+          e.preventDefault();
+        },
+        { passive: false }
+      );
+    </script>
   </body>
 </html>

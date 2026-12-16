@@ -786,7 +786,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                     ) : (
                       <p className="text-xs text-[#8f857c] leading-relaxed">
                         Select 1 to 5 ores or smelted alloys on the left to preview your base item.
-                        Smelted alloys give massive forging power!
+                        Alloys condense 3 ores (-28% power) into 1 slot to pack more metal into the forge!
                       </p>
                     )}
                   </div>

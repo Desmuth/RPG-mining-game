@@ -29,6 +29,7 @@ import {
   evolveWeaponInfusedGem,
   fuseGemToWeapon,
   generateCaveFloor,
+  getEnemyAbilityTimings,
   getGemDisplayName,
   getGemElementalDamage,
   getMonsterEssenceDrop,
@@ -244,6 +245,7 @@ export class GameEngine {
   private toastText: string | null = null;
   private toastTimer = 0;
   private hintedPickaxe = false;
+  private hintedWeapon = false;
 
   // Input
   private keysHeld = new Set<string>();
@@ -1626,17 +1628,28 @@ export class GameEngine {
       if (angleDiff > arcHalf && dist > 24) continue;
 
       this.swingHitIds.add(enemy.id);
+
+      if (isPick) {
+        sound.playMineHit(false);
+        this.spawnBurst(enemy.x, enemy.y, 4, '#94a3b8', '#cbd5e1');
+        if (!this.hintedWeapon) {
+          this.hintedWeapon = true;
+          this.spawnFloatingText(enemy.x, enemy.y - 16, 'Press [1] Blade!', '#fde047');
+        } else {
+          this.spawnFloatingText(enemy.x, enemy.y - 14, '0', '#94a3b8');
+        }
+        continue;
+      }
+
       const hit = computeWeaponHit(
         this.weapon,
         enemy.hp,
         dx,
         dy,
-        isPick,
+        false,
         enemy.damageReduction ?? 0,
       );
       enemy.hp -= hit.totalDamage;
-      enemy.vx += hit.knockbackVx;
-      enemy.vy += hit.knockbackVy;
       enemy.hitFlashTimer = 0.06;
 
       // Apply elemental effects from fused gem (and Lv.5 evolved effects)
@@ -2037,22 +2050,27 @@ export class GameEngine {
           e.vx *= Math.pow(0.05, dt);
           e.vy *= Math.pow(0.05, dt);
         } else {
-        // Acquire token if needed
-        if (!e.hasToken && activeTokens < 3) {
+        // Acquire token if needed (up to 5 active attackers, bosses never starved)
+        if (!e.hasToken && (e.isBoss || activeTokens < 5)) {
           e.hasToken = true;
           activeTokens++;
         }
 
+        const timings = getEnemyAbilityTimings(e.policy, Boolean(e.isBoss));
+
         if (e.policy === 'hop_chaser') {
           if (e.state === 'idle' && e.stateTimer <= 0) {
             e.state = 'move';
-            e.stateTimer = 0.42;
-            const spd = e.hasToken ? e.speed * 1.45 : e.speed * 0.7;
+            e.stateTimer = timings.hopMoveDuration;
+            const spd = e.hasToken
+              ? e.speed * timings.hopSpeedMultToken
+              : e.speed * timings.hopSpeedMultIdle;
             e.vx = nx * spd;
             e.vy = ny * spd;
           } else if (e.state === 'move' && e.stateTimer <= 0) {
             e.state = 'idle';
-            e.stateTimer = 0.45 + Math.random() * 0.25;
+            e.stateTimer =
+              timings.idleCooldownMin + Math.random() * timings.idleCooldownJitter;
           } else if (e.state === 'idle') {
             e.vx *= Math.pow(0.02, dt);
             e.vy *= Math.pow(0.02, dt);
@@ -2067,9 +2085,9 @@ export class GameEngine {
             const spd = e.speed;
             e.vx += ((nx * radialPush + tangX * spd * 0.85) - e.vx) * Math.min(1, dt * 6);
             e.vy += ((ny * radialPush + tangY * spd * 0.85) - e.vy) * Math.min(1, dt * 6);
-            if (e.hasToken && dist < 130 && e.stateTimer <= 0) {
+            if (e.hasToken && dist < timings.triggerRange && e.stateTimer <= 0) {
               e.state = 'windup';
-              e.stateTimer = 0.35;
+              e.stateTimer = timings.windupDuration;
               e.dirX = nx;
               e.dirY = ny;
             }
@@ -2078,30 +2096,30 @@ export class GameEngine {
             e.vy *= Math.pow(0.04, dt);
             if (e.stateTimer <= 0) {
               e.state = 'active';
-              e.stateTimer = 0.26;
-              e.vx = e.dirX * e.speed * 2.3;
-              e.vy = e.dirY * e.speed * 2.3;
+              e.stateTimer = timings.activeDuration;
+              e.vx = e.dirX * e.speed * 2.35;
+              e.vy = e.dirY * e.speed * 2.35;
             }
           } else if (e.state === 'active') {
             if (e.stateTimer <= 0) {
               e.state = 'recover';
-              e.stateTimer = 0.75;
+              e.stateTimer = timings.recoverDuration;
             }
           } else if (e.state === 'recover') {
             e.vx *= Math.pow(0.08, dt);
             e.vy *= Math.pow(0.08, dt);
             if (e.stateTimer <= 0) {
               e.state = 'move';
-              e.stateTimer = 1.1;
+              e.stateTimer = timings.postCooldown;
             }
           }
         } else if (e.policy === 'charger') {
           if (e.state === 'idle' || e.state === 'move') {
-            e.vx += (nx * e.speed * 0.75 - e.vx) * Math.min(1, dt * 5);
-            e.vy += (ny * e.speed * 0.75 - e.vy) * Math.min(1, dt * 5);
-            if (e.hasToken && dist < 175 && e.stateTimer <= 0) {
+            e.vx += (nx * e.speed * 0.78 - e.vx) * Math.min(1, dt * 5);
+            e.vy += (ny * e.speed * 0.78 - e.vy) * Math.min(1, dt * 5);
+            if (e.hasToken && dist < timings.triggerRange && e.stateTimer <= 0) {
               e.state = 'windup';
-              e.stateTimer = 0.52;
+              e.stateTimer = timings.windupDuration;
               e.dirX = nx;
               e.dirY = ny;
             }
@@ -2110,21 +2128,21 @@ export class GameEngine {
             e.vy *= Math.pow(0.02, dt);
             if (e.stateTimer <= 0) {
               e.state = 'active';
-              e.stateTimer = 0.36;
+              e.stateTimer = timings.activeDuration;
               e.vx = e.dirX * e.speed * 3.4;
               e.vy = e.dirY * e.speed * 3.4;
             }
           } else if (e.state === 'active') {
             if (e.stateTimer <= 0) {
               e.state = 'recover';
-              e.stateTimer = 0.85;
+              e.stateTimer = timings.recoverDuration;
             }
           } else if (e.state === 'recover') {
             e.vx *= Math.pow(0.04, dt);
             e.vy *= Math.pow(0.04, dt);
             if (e.stateTimer <= 0) {
               e.state = 'move';
-              e.stateTimer = 1.0;
+              e.stateTimer = timings.postCooldown;
             }
           }
         } else if (e.policy === 'ranged_kiter') {
@@ -2135,9 +2153,9 @@ export class GameEngine {
             const strafeY = nx * 0.55;
             e.vx += ((nx * moveDir + strafeX) * e.speed - e.vx) * Math.min(1, dt * 6);
             e.vy += ((ny * moveDir + strafeY) * e.speed - e.vy) * Math.min(1, dt * 6);
-            if (e.hasToken && dist < 240 && e.stateTimer <= 0) {
+            if (e.hasToken && dist < timings.triggerRange && e.stateTimer <= 0) {
               e.state = 'windup';
-              e.stateTimer = 0.55;
+              e.stateTimer = timings.windupDuration;
               e.dirX = nx;
               e.dirY = ny;
             }
@@ -2161,8 +2179,8 @@ export class GameEngine {
                   id: this.nextEntityId++,
                   x: e.x + Math.cos(a) * 14,
                   y: e.y + Math.sin(a) * 14,
-                  vx: Math.cos(a) * (e.isBoss ? 205 : 185),
-                  vy: Math.sin(a) * (e.isBoss ? 205 : 185),
+                  vx: Math.cos(a) * (e.isBoss ? 210 : 190),
+                  vy: Math.sin(a) * (e.isBoss ? 210 : 190),
                   radius: e.isBoss ? 7 : 5,
                   damage: e.damage,
                   color: projColor,
@@ -2171,14 +2189,14 @@ export class GameEngine {
                 });
               }
               e.state = 'recover';
-              e.stateTimer = e.isBoss ? 1.05 : 1.25;
+              e.stateTimer = timings.recoverDuration;
             }
           } else if (e.state === 'recover') {
             e.vx *= Math.pow(0.06, dt);
             e.vy *= Math.pow(0.06, dt);
             if (e.stateTimer <= 0) {
               e.state = 'move';
-              e.stateTimer = 0.8;
+              e.stateTimer = timings.postCooldown;
             }
           }
         }

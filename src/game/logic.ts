@@ -20,6 +20,7 @@ import type {
   CrucibleIngredient,
   Enemy,
   EnemyKind,
+  EnemyPolicy,
   ForgeHeatResult,
   ForgeHitGrade,
   ForgeStrikeResult,
@@ -231,8 +232,7 @@ export function smeltAlloy(
     }
   }
 
-  const uniqueCount = new Set(trio).size;
-  const forgePower = Math.round(rawPower * 1.28) + (uniqueCount >= 2 ? 2 : 0);
+  const forgePower = Math.max(1, Math.round(rawPower * 0.72));
 
   const alloy: ForgedAlloy = {
     id: alloyId,
@@ -808,8 +808,8 @@ export function computeForgedItem(
   }
 
   const qualityLabel = getQualityLabel(qualityPoints);
-  // Scaled down per point so the new 70-point cap (40 heat + 30 strikes) stays balanced
-  const qualityMult = Math.max(0.78, 1 + qualityPoints * 0.018);
+  // Gentle per-point scaling (+0.55%/pt -> max ~1.39x at 70 pts) so Godforged gear feels rewarding without trivializing bosses
+  const qualityMult = Math.max(0.84, 1 + qualityPoints * 0.0055);
 
   const templateNoun =
     category === 'weapon' ? 'Blade' : category === 'pickaxe' ? 'Pickaxe' : 'Mail';
@@ -822,15 +822,12 @@ export function computeForgedItem(
       : 0;
   const range =
     category === 'weapon'
-      ? Math.min(88, Math.round(48 + Math.min(22, slotUnits * 3) + Math.max(0, qualityPoints) * 0.22))
+      ? Math.min(88, Math.round(48 + Math.min(22, slotUnits * 3) + Math.max(0, qualityPoints) * 0.14))
       : 48;
-  const knockback =
-    category === 'weapon'
-      ? Math.round((175 + totalPower * 1.1) * (0.95 + Math.max(0, qualityPoints) * 0.0045))
-      : 120;
+  const knockback = 0;
   const cooldown =
     category === 'weapon'
-      ? Math.max(0.16, Number((0.34 - Math.min(0.08, slotUnits * 0.012) - Math.max(0, qualityPoints) * 0.0011).toFixed(3)))
+      ? Math.max(0.18, Number((0.34 - Math.min(0.08, slotUnits * 0.012) - Math.max(0, qualityPoints) * 0.0007).toFixed(3)))
       : 0.34;
 
   const minePower =
@@ -839,16 +836,16 @@ export function computeForgedItem(
       : 0;
   const mineCooldown =
     category === 'pickaxe'
-      ? Math.max(0.15, Number((0.34 - Math.min(0.08, slotUnits * 0.012) - Math.max(0, qualityPoints) * 0.0011).toFixed(3)))
+      ? Math.max(0.16, Number((0.34 - Math.min(0.08, slotUnits * 0.012) - Math.max(0, qualityPoints) * 0.0007).toFixed(3)))
       : 0.34;
 
   const maxHp =
     category === 'armor'
-      ? Math.max(105, Math.round((95 + totalPower * 1.65) * (1 + Math.max(-3, qualityPoints) * 0.011)))
+      ? Math.max(105, Math.round((95 + totalPower * 1.65) * (1 + Math.max(-3, qualityPoints) * 0.0055)))
       : 0;
   const lightRadius =
     category === 'armor'
-      ? Math.min(320, Math.round(150 + totalPower * 0.6 + Math.max(0, qualityPoints) * 0.7))
+      ? Math.min(320, Math.round(150 + totalPower * 0.6 + Math.max(0, qualityPoints) * 0.5))
       : 0;
 
   return {
@@ -1147,12 +1144,20 @@ export function getMonsterEssenceDrop(
   return 1;
 }
 
+export const MAX_MONSTER_DR = 0.88;
+
 export function getMonsterDamageReduction(depth: number, isBoss = false): number {
-  const tiers = Math.floor(Math.max(0, depth) / 5);
-  const baseDr = Math.min(0.75, tiers * 0.05);
+  if (depth <= 0) return 0;
+  const clampedDepth = Math.round(depth);
+  const tiers5 = Math.floor(clampedDepth / 5);
+  // 2% DR every depth down + additional 2% every 5 depths down
+  const baseDr = Math.min(
+    MAX_MONSTER_DR,
+    Number((clampedDepth * 0.02 + tiers5 * 0.02).toFixed(4)),
+  );
   if (!isBoss) return baseDr;
-  const bossBonusDr = Math.min(0.28, 0.14 + Math.max(0, tiers) * 0.02);
-  return Math.min(0.75, Number((baseDr + bossBonusDr).toFixed(4)));
+  const bossBonusDr = Math.min(0.2, 0.12 + tiers5 * 0.01);
+  return Math.min(MAX_MONSTER_DR, Number((baseDr + bossBonusDr).toFixed(4)));
 }
 
 export function applyEnemyDamageReduction(
@@ -1160,7 +1165,7 @@ export function applyEnemyDamageReduction(
   damageReduction = 0,
 ): number {
   if (rawDamage <= 0) return 0;
-  const dr = Math.max(0, Math.min(0.75, damageReduction));
+  const dr = Math.max(0, Math.min(MAX_MONSTER_DR, damageReduction));
   return Math.max(1, Math.round(rawDamage * (1 - dr)));
 }
 
@@ -1173,11 +1178,87 @@ export function getEnemyDepthScaling(depth: number): {
   const levelInRegion = getLevelInRegion(clampedDepth);
   const levelIdx = (levelInRegion - 1) % LEVELS_PER_REGION;
   const depthDelta = clampedDepth - 1;
+  const tiers5 = Math.floor(clampedDepth / 5);
+  const baseHpScale = 1 + levelIdx * 0.12 + depthDelta * 0.065;
+  const tierHpBonus = 1 + tiers5 * 0.2;
   return {
-    hpScale: 1 + levelIdx * 0.12 + depthDelta * 0.065,
+    hpScale: Number((baseHpScale * tierHpBonus).toFixed(4)),
     dmgScale: 1 + levelIdx * 0.07 + depthDelta * 0.04,
     damageReduction: getMonsterDamageReduction(clampedDepth),
   };
+}
+
+export interface EnemyAbilityTimings {
+  triggerRange: number;
+  windupDuration: number;
+  activeDuration: number;
+  recoverDuration: number;
+  postCooldown: number;
+  idleCooldownMin: number;
+  idleCooldownJitter: number;
+  hopMoveDuration: number;
+  hopSpeedMultToken: number;
+  hopSpeedMultIdle: number;
+}
+
+export function getEnemyAbilityTimings(
+  policy: EnemyPolicy,
+  isBoss = false,
+): EnemyAbilityTimings {
+  switch (policy) {
+    case 'hop_chaser':
+      return {
+        triggerRange: isBoss ? 220 : 180,
+        windupDuration: 0,
+        activeDuration: 0,
+        recoverDuration: 0,
+        postCooldown: isBoss ? 0.16 : 0.22,
+        idleCooldownMin: isBoss ? 0.14 : 0.2,
+        idleCooldownJitter: isBoss ? 0.08 : 0.12,
+        hopMoveDuration: 0.42,
+        hopSpeedMultToken: isBoss ? 1.7 : 1.6,
+        hopSpeedMultIdle: 0.85,
+      };
+    case 'orbiter':
+      return {
+        triggerRange: isBoss ? 210 : 185,
+        windupDuration: isBoss ? 0.24 : 0.28,
+        activeDuration: 0.28,
+        recoverDuration: isBoss ? 0.4 : 0.5,
+        postCooldown: isBoss ? 0.28 : 0.42,
+        idleCooldownMin: 0.28,
+        idleCooldownJitter: 0.12,
+        hopMoveDuration: 0.4,
+        hopSpeedMultToken: 1.5,
+        hopSpeedMultIdle: 0.8,
+      };
+    case 'charger':
+      return {
+        triggerRange: isBoss ? 250 : 225,
+        windupDuration: isBoss ? 0.34 : 0.4,
+        activeDuration: 0.38,
+        recoverDuration: isBoss ? 0.44 : 0.54,
+        postCooldown: isBoss ? 0.28 : 0.4,
+        idleCooldownMin: 0.28,
+        idleCooldownJitter: 0.12,
+        hopMoveDuration: 0.4,
+        hopSpeedMultToken: 1.5,
+        hopSpeedMultIdle: 0.8,
+      };
+    case 'ranged_kiter':
+      return {
+        triggerRange: isBoss ? 310 : 285,
+        windupDuration: isBoss ? 0.34 : 0.4,
+        activeDuration: 0,
+        recoverDuration: isBoss ? 0.56 : 0.72,
+        postCooldown: isBoss ? 0.24 : 0.35,
+        idleCooldownMin: 0.24,
+        idleCooldownJitter: 0.1,
+        hopMoveDuration: 0.4,
+        hopSpeedMultToken: 1.5,
+        hopSpeedMultIdle: 0.8,
+      };
+  }
 }
 
 export interface WeaponHitResult {
@@ -1195,23 +1276,34 @@ export interface WeaponHitResult {
 export function computeWeaponHit(
   weapon: ForgedGearItem,
   enemyHp: number,
-  dirX: number,
-  dirY: number,
+  _dirX: number,
+  _dirY: number,
   isPickaxeFallback = false,
   damageReduction = 0,
 ): WeaponHitResult {
+  if (isPickaxeFallback) {
+    return {
+      damage: 0,
+      elementalDamage: 0,
+      totalDamage: 0,
+      element: null,
+      elementColor: null,
+      evolved: false,
+      knockbackVx: 0,
+      knockbackVy: 0,
+      isKill: false,
+    };
+  }
+
   const rawDamage = weapon.damage || 16;
-  const baseDamage = isPickaxeFallback ? Math.max(6, Math.floor(rawDamage * 0.5)) : rawDamage;
-  const gem = !isPickaxeFallback ? weapon.infusedGem : null;
+  const gem = weapon.infusedGem ?? null;
   const rawElementalDamage = gem ? getGemElementalDamage(gem) : 0;
-  const damage = applyEnemyDamageReduction(baseDamage, damageReduction);
+  const damage = applyEnemyDamageReduction(rawDamage, damageReduction);
   const elementalDamage =
     rawElementalDamage > 0 ? applyEnemyDamageReduction(rawElementalDamage, damageReduction) : 0;
   const totalDamage = damage + elementalDamage;
   const gemDef = gem ? GEMS[gem.type] : null;
   const evolved = Boolean(gem?.evolved);
-  const kb = (weapon.knockback || 180) * (isPickaxeFallback ? 0.65 : 1);
-  const len = Math.hypot(dirX, dirY) || 1;
   return {
     damage,
     elementalDamage,
@@ -1219,8 +1311,8 @@ export function computeWeaponHit(
     element: gemDef?.element ?? null,
     elementColor: gemDef ? (evolved ? gemDef.evolvedColor : gemDef.color) : null,
     evolved,
-    knockbackVx: (dirX / len) * kb,
-    knockbackVy: (dirY / len) * kb,
+    knockbackVx: 0,
+    knockbackVy: 0,
     isKill: enemyHp - totalDamage <= 0,
   };
 }
@@ -1651,7 +1743,7 @@ export function generateCaveFloor(depth: number, seed: number): GeneratedCave {
       damage: scaledDmg,
       speed: cfg.speed,
       state: 'idle',
-      stateTimer: 0.3 + rng() * 0.7,
+      stateTimer: 0.12 + rng() * 0.28,
       hitFlashTimer: 0,
       facing: rng() < 0.5 ? -1 : 1,
       dirX: 1,
@@ -1690,7 +1782,7 @@ export function generateCaveFloor(depth: number, seed: number): GeneratedCave {
       damage: bossCfg.damage,
       speed: bossCfg.speed,
       state: 'idle',
-      stateTimer: 0.4,
+      stateTimer: 0.2,
       hitFlashTimer: 0,
       facing: -1,
       dirX: -1,

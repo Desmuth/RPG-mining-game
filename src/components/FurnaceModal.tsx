@@ -101,7 +101,7 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
                 Smelting Furnace
               </h2>
               <p className="text-xs text-[#b9afa5] mt-0.5 truncate">
-                Combine any 3 ores + 1 Coal fuel to smelt a stronger alloy for the Anvil.
+                Combine any 3 ores + 1 Coal fuel to compact them into 1 Anvil slot (-28% power).
               </p>
             </div>
           </div>
@@ -313,7 +313,7 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
                   </div>
                 ) : (
                   <p className="text-xs text-[#8f857c] leading-relaxed">
-                    Select any 3 ores to preview the smelted alloy (+28% bonus forging power over raw ores).
+                    Select any 3 ores to preview the smelted alloy (-28% forging power vs 3 raw ores, packs 3 ores into 1 Anvil slot).
                   </p>
                 )}
               </div>
@@ -364,7 +364,7 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
               </div>
               {hud.alloys.length === 0 ? (
                 <p className="text-xs text-[#8f857c]">
-                  No alloys smelted yet. Smelted ingots can be hammered at the Anvil for stronger gear.
+                  No alloys smelted yet. Compacting 3 ores per ingot lets you pack up to 15 ores into the 5-slot Anvil.
                 </p>
               ) : (
                 <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1" data-testid="furnace-alloy-list">

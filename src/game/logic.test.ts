@@ -40,6 +40,7 @@ import {
   evolveWeaponInfusedGem,
   fuseGemToWeapon,
   generateCaveFloor,
+  getEnemyAbilityTimings,
   getEnemyDepthScaling,
   getGemDisplayName,
   getGemElementalDamage,
@@ -239,7 +240,7 @@ test('crucible validates 1 to 5 non-fuel ores, rejects coal fuel, and deducts du
   assert.equal(after.coal, 5);
 });
 
-test('furnace smelts 3 non-fuel ores + 1 coal into boosted alloys usable at the anvil', () => {
+test('furnace smelts 3 non-fuel ores + 1 coal into -28% compressed alloys usable to pack more ores at the anvil', () => {
   const inv = EMPTY_INVENTORY();
   inv.copper = 2;
   inv.tin = 1;
@@ -257,14 +258,18 @@ test('furnace smelts 3 non-fuel ores + 1 coal into boosted alloys usable at the 
   assert.equal(canSmeltAlloy(inv, ['copper', 'tin', 'coal']), false);
   assert.equal(canSmeltAlloy(inv, ['copper', 'copper', 'tin']), true);
 
+  const rawBronzePower = ORES.copper.forgePower * 2 + ORES.tin.forgePower;
   const bronzeRes = smeltAlloy(inv, ['copper', 'copper', 'tin'], 'alloy_bronze_1');
   assert.ok(bronzeRes !== null);
   assert.equal(bronzeRes.alloy.name, 'Bronze Alloy');
   assert.equal(bronzeRes.alloy.rarity, 'common');
+  assert.equal(bronzeRes.alloy.forgePower, Math.max(1, Math.round(rawBronzePower * 0.72)));
+  assert.ok(bronzeRes.alloy.forgePower < rawBronzePower);
   assert.equal(bronzeRes.nextStash.coal, 1);
   assert.equal(bronzeRes.nextStash.copper, 0);
   assert.equal(bronzeRes.nextStash.tin, 0);
 
+  const rawDragonPower = ORES.emberite.forgePower + ORES.mythril.forgePower * 2;
   const dragonRes = smeltAlloy(
     bronzeRes.nextStash,
     ['emberite', 'mythril', 'mythril'],
@@ -273,6 +278,8 @@ test('furnace smelts 3 non-fuel ores + 1 coal into boosted alloys usable at the 
   assert.ok(dragonRes !== null);
   assert.equal(dragonRes.alloy.name, 'Dragonsteel Alloy');
   assert.equal(dragonRes.alloy.rarity, 'legendary');
+  assert.equal(dragonRes.alloy.forgePower, Math.max(1, Math.round(rawDragonPower * 0.72)));
+  assert.ok(dragonRes.alloy.forgePower < rawDragonPower);
   assert.equal(dragonRes.nextStash.coal, 0);
 
   const alloys = [bronzeRes.alloy, dragonRes.alloy];
@@ -291,14 +298,31 @@ test('furnace smelts 3 non-fuel ores + 1 coal into boosted alloys usable at the 
     true,
   );
 
-  const alloyBlade = computeForgedItem(
+  const singleAlloyBlade = computeForgedItem(
     'weapon',
     [{ kind: 'alloy', alloyId: dragonRes.alloy.id }],
     10,
     alloys,
   );
-  const rawBlade = computeForgedItem('weapon', ['emberite', 'mythril', 'mythril'], 10);
-  assert.ok(alloyBlade.damage > rawBlade.damage);
+  const threeRawBlade = computeForgedItem('weapon', ['emberite', 'mythril', 'mythril'], 10);
+  assert.ok(singleAlloyBlade.damage < threeRawBlade.damage);
+
+  const fiveDragonAlloys = Array.from({ length: 5 }, (_, idx) => ({
+    ...dragonRes.alloy,
+    id: `alloy_dragon_pack_${idx}`,
+  }));
+  const packedAlloyBlade = computeForgedItem(
+    'weapon',
+    fiveDragonAlloys.map((a) => ({ kind: 'alloy' as const, alloyId: a.id })),
+    10,
+    fiveDragonAlloys,
+  );
+  const fiveRawBlade = computeForgedItem(
+    'weapon',
+    ['mythril', 'mythril', 'mythril', 'mythril', 'emberite'],
+    10,
+  );
+  assert.ok(packedAlloyBlade.damage > fiveRawBlade.damage);
 
   const deducted = deductCrucibleIngredients(dragonRes.nextStash, alloys, [
     { kind: 'alloy', alloyId: dragonRes.alloy.id },
@@ -346,13 +370,26 @@ test('mining hit scales with forged pickaxe unlock tier and power', () => {
   assert.ok(mythrilHit.damage > 60);
 });
 
-test('weapon hit calculates damage, directional knockback, and kill state', () => {
+test('weapon hit calculates damage with zero knockback, pickaxe deals zero monster damage, and checks kill state', () => {
   const forgedBlade = computeForgedItem('weapon', ['copper', 'copper', 'copper'], 3);
+  assert.equal(forgedBlade.knockback, 0);
+  assert.equal(STARTER_WEAPON.knockback, 0);
+  assert.equal(STARTER_PICKAXE.knockback, 0);
+
   const hit = computeWeaponHit(forgedBlade, 20, 1, 0, false);
   assert.equal(hit.damage, forgedBlade.damage);
-  assert.ok(hit.knockbackVx > 0);
+  assert.equal(hit.knockbackVx, 0);
+  assert.equal(hit.knockbackVy, 0);
   assert.equal(hit.isKill, true);
   assert.ok(forgedBlade.damage > STARTER_WEAPON.damage);
+
+  const pickHit = computeWeaponHit(forgedBlade, 20, 1, 0, true);
+  assert.equal(pickHit.damage, 0);
+  assert.equal(pickHit.elementalDamage, 0);
+  assert.equal(pickHit.totalDamage, 0);
+  assert.equal(pickHit.knockbackVx, 0);
+  assert.equal(pickHit.knockbackVy, 0);
+  assert.equal(pickHit.isKill, false);
 });
 
 test('banking satchel transfers ores to stash and cave defeat drops partial unbanked haul', () => {
@@ -448,8 +485,11 @@ test('4 elemental gems map to fire/ice/poison/lightning, level up to Lv 5 with E
   assert.equal(fireHit.element, 'fire');
 
   const pickFallback = computeWeaponHit(fused.nextWeapon, 200, 1, 0, true);
+  assert.equal(pickFallback.damage, 0);
   assert.equal(pickFallback.elementalDamage, 0);
+  assert.equal(pickFallback.totalDamage, 0);
   assert.equal(pickFallback.element, null);
+  assert.equal(pickFallback.isKill, false);
 
   // Swapping Sapphire onto the weapon returns the Lv 5 Ruby back to the bag
   const swapped = fuseGemToWeapon(fused.nextWeapon, fused.nextGems, 'g_sapphire');
@@ -670,10 +710,32 @@ test('quality point scaling stays balanced up to 70 pts and monsters gain deeper
   const sword10 = computeForgedItem('weapon', ['iron', 'iron', 'iron'], 10);
   const sword70 = computeForgedItem('weapon', ['iron', 'iron', 'iron'], 70);
 
-  // Each quality point gives less than 2% boost (~1.8%) so 70 pts reaches ~2.26x instead of runaway scaling
+  // Each quality point gives a gentle ~0.55% boost so 70 pts reaches ~1.39x and a Godforged Nickel Blade takes many hits vs Giant Mole King
   assert.ok(sword10.damage > sword0.damage);
-  assert.ok(sword10.damage < sword0.damage * 1.22);
-  assert.ok(sword70.damage > sword0.damage * 2.1 && sword70.damage < sword0.damage * 2.4);
+  assert.ok(sword10.damage <= Math.ceil(sword0.damage * 1.08));
+  assert.ok(sword70.damage > sword0.damage * 1.3 && sword70.damage < sword0.damage * 1.45);
+
+  const godNickelSword = computeForgedItem(
+    'weapon',
+    ['nickel', 'nickel', 'nickel', 'nickel', 'nickel'],
+    70,
+  );
+  assert.equal(godNickelSword.qualityLabel, 'Godforged');
+  const moleKingFloor = generateCaveFloor(5, 321);
+  const moleKing = moleKingFloor.enemies.find((e) => e.kind === 'mole_king')!;
+  const hitVsMoleKing = computeWeaponHit(
+    godNickelSword,
+    moleKing.hp,
+    1,
+    0,
+    false,
+    moleKing.damageReduction ?? 0,
+  );
+  const hitsToKillMoleKing = Math.ceil(moleKing.maxHp / hitVsMoleKing.totalDamage);
+  assert.ok(
+    hitsToKillMoleKing >= 10,
+    `Godforged Nickel Sword should not burst Giant Mole King (took ${hitsToKillMoleKing} hits at ${hitVsMoleKing.totalDamage} dmg vs ${moleKing.maxHp} HP)`,
+  );
 
   // Depth HP & attack damage scaling grows steadily deeper down
   const d1 = getEnemyDepthScaling(1);
@@ -685,18 +747,18 @@ test('quality point scaling stays balanced up to 70 pts and monsters gain deeper
   assert.ok(d5.hpScale > d1.hpScale && d15.hpScale > d5.hpScale && d25.hpScale > d15.hpScale && d30.hpScale > d25.hpScale);
   assert.ok(d5.dmgScale > d1.dmgScale && d15.dmgScale > d5.dmgScale && d25.dmgScale > d15.dmgScale && d30.dmgScale > d25.dmgScale);
 
-  // Every 5 depth adds 5% damage reduction
-  assert.equal(getMonsterDamageReduction(1), 0);
-  assert.equal(getMonsterDamageReduction(4), 0);
-  assert.ok(Math.abs(getMonsterDamageReduction(5) - 0.05) < 1e-9);
-  assert.ok(Math.abs(getMonsterDamageReduction(10) - 0.1) < 1e-9);
-  assert.ok(Math.abs(getMonsterDamageReduction(20) - 0.2) < 1e-9);
-  assert.ok(Math.abs(getMonsterDamageReduction(30) - 0.3) < 1e-9);
+  // Every depth down adds 2% DR + an additional 2% every 5 depths down
+  assert.ok(Math.abs(getMonsterDamageReduction(1) - 0.02) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(4) - 0.08) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(5) - 0.12) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(10) - 0.24) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(20) - 0.48) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(30) - 0.72) < 1e-9);
 
-  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(10)), 90);
-  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(30)), 70);
+  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(10)), 76);
+  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(30)), 28);
 
-  // Spawned normal enemies on depth 20 carry 20% DR, while bosses carry significantly higher DR
+  // Spawned normal enemies on depth 20 carry 48% DR, while bosses carry significantly higher DR
   const cave20 = generateCaveFloor(20, 404);
   assert.ok(cave20.enemies.length > 0);
   for (const enemy of cave20.enemies) {
@@ -706,7 +768,7 @@ test('quality point scaling stays balanced up to 70 pts and monsters gain deeper
 
   const baseHit = computeWeaponHit(sword70, 500, 1, 0, false, 0);
   const drHit = computeWeaponHit(sword70, 500, 1, 0, false, getMonsterDamageReduction(20));
-  assert.equal(drHit.totalDamage, Math.round(baseHit.totalDamage * 0.8));
+  assert.equal(drHit.totalDamage, Math.round(baseHit.totalDamage * (1 - getMonsterDamageReduction(20))));
 });
 
 test('secret codes BURN, DEEP, BLING, GHOSTY grant expected unlocks and monster essence drops are much rarer', () => {
@@ -823,7 +885,33 @@ test('remade 70-pt forging tiers, pickaxe ore drop bonus, rare deep high-tier or
     const bossDr = getMonsterDamageReduction(depth, true);
 
     assert.ok(boss.maxHp > avgMobHp * 5, `boss HP on D${depth} (${boss.maxHp}) vs mob (${avgMobHp})`);
-    assert.ok(bossDr >= mobDr + 0.14);
+    assert.ok(bossDr >= mobDr + 0.12);
     assert.ok(Math.abs((boss.damageReduction ?? 0) - bossDr) < 1e-9);
   }
+});
+
+test('monsters get +20% extra HP every 5 depths and use abilities faster with lower cooldowns', () => {
+  const d4 = getEnemyDepthScaling(4);
+  const d5 = getEnemyDepthScaling(5);
+  const d9 = getEnemyDepthScaling(9);
+  const d10 = getEnemyDepthScaling(10);
+  const d30 = getEnemyDepthScaling(30);
+
+  // Every 5 depth down adds +20% extra HP multiplier (1.2x at D5, 1.4x at D10, 2.2x at D30)
+  assert.ok(d5.hpScale >= d4.hpScale * 1.25);
+  assert.ok(d10.hpScale >= d9.hpScale * 1.2);
+  assert.ok(d30.hpScale > d10.hpScale * 2);
+
+  // Ability timings trigger from wider ranges with shorter windup & cooldowns
+  const hopMob = getEnemyAbilityTimings('hop_chaser', false);
+  const orbMob = getEnemyAbilityTimings('orbiter', false);
+  const chgMob = getEnemyAbilityTimings('charger', false);
+  const rngMob = getEnemyAbilityTimings('ranged_kiter', false);
+  const chgBoss = getEnemyAbilityTimings('charger', true);
+
+  assert.ok(hopMob.idleCooldownMin <= 0.25);
+  assert.ok(orbMob.triggerRange >= 180 && orbMob.recoverDuration + orbMob.postCooldown < 1.0);
+  assert.ok(chgMob.triggerRange >= 220 && chgMob.recoverDuration + chgMob.postCooldown < 1.0);
+  assert.ok(rngMob.triggerRange >= 280 && rngMob.recoverDuration + rngMob.postCooldown < 1.2);
+  assert.ok(chgBoss.recoverDuration < chgMob.recoverDuration && chgBoss.postCooldown < chgMob.postCooldown);
 });

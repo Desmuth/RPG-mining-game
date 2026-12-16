@@ -1,0 +1,3335 @@
+import {
+  EMPTY_INVENTORY,
+  ENEMY_CONFIGS,
+  GEMS,
+  LEVELS_PER_REGION,
+  MAX_CAVE_DEPTH,
+  MAX_GEM_LEVEL,
+  ORES,
+  ORE_ORDER,
+  STARTER_ARMOR,
+  STARTER_PICKAXE,
+  STARTER_WEAPON,
+  SURFACE_HEIGHT,
+  SURFACE_WIDTH,
+  TILE_SIZE,
+  getBiomeForDepth,
+  getLevelInRegion,
+} from './data';
+import {
+  TOPAZ_CHAIN_MAX_TARGETS,
+  applyCaveDefeat,
+  applyCaveTreasureDefeat,
+  bankSatchelToStash,
+  computeMiningHit,
+  computeWeaponHit,
+  deductCrucibleIngredients,
+  evolveGem,
+  evolveWeaponInfusedGem,
+  fuseGemToWeapon,
+  generateCaveFloor,
+  getGemDisplayName,
+  getGemElementalDamage,
+  getMonsterEssenceDrop,
+  redeemSecretCode,
+  selectLightningChainTargets,
+  smeltAlloy,
+  upgradeGem,
+  upgradeWeaponInfusedGem,
+  type RedeemCodeResult,
+} from './logic';
+import { sound } from './audio';
+import {
+  getAnvilSprite,
+  getEnemySprite,
+  getExitLadderSprite,
+  getFlowerSprite,
+  getFurnaceSprite,
+  getMysteryOreRockSprite,
+  getOrePickupSprite,
+  getPlayerSprite,
+  getStairsDownSprite,
+} from './sprites';
+import type {
+  CaveTileGrid,
+  CrucibleIngredient,
+  Enemy,
+  ForgedAlloy,
+  ForgedGearItem,
+  GamePhase,
+  GameSettings,
+  GemType,
+  HudSnapshot,
+  InteractionPrompt,
+  OreId,
+  OreInventory,
+  OreNode,
+  Pickup,
+  Projectile,
+  RunStats,
+  SocketGem,
+  ToolSlot,
+  ZoneKind,
+} from './types';
+
+interface Particle {
+  active: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  gravity: number;
+}
+
+interface FloatingText {
+  active: boolean;
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface ElementalHazard {
+  id: number;
+  kind: 'lava' | 'ice_pillar' | 'toxic_cloud' | 'thunder_cloud';
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  tickAccum: number;
+  dps: number;
+}
+
+export interface SaveData {
+  stash: OreInventory;
+  alloys?: ForgedAlloy[];
+  essences?: number;
+  gems?: SocketGem[];
+  weapon: ForgedGearItem;
+  pickaxe: ForgedGearItem;
+  armor: ForgedGearItem;
+  stats: RunStats;
+  entryDepth: number;
+}
+
+const SAVE_KEY = 'hearth_hollow_save_v2';
+const SETTINGS_KEY = 'hearth_hollow_settings_v1';
+
+const PARTICLE_POOL_SIZE = 240;
+const FLOAT_TEXT_POOL_SIZE = 32;
+
+// Surface landmarks in tile coordinates
+const ANVIL_TILE = { x: 10, y: 12 };
+const FURNACE_TILE = { x: 8, y: 11 };
+const HEARTH_TILE = { x: 6, y: 12 };
+const SIGNPOST_TILE = { x: 24, y: 10 };
+const CAVE_MOUTH_TILE = { x: 27, y: 12 };
+
+export class GameEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private lightCanvas: HTMLCanvasElement;
+  private lightCtx: CanvasRenderingContext2D;
+  private mapCacheCanvas: HTMLCanvasElement;
+  private mapCacheCtx: CanvasRenderingContext2D;
+  private mapCacheDirty = true;
+  private onHudUpdate: (snapshot: HudSnapshot) => void;
+
+  private rafId: number | null = null;
+  private lastTime = 0;
+  private resizeObserver: ResizeObserver | null = null;
+  private viewW = 1280;
+  private viewH = 720;
+  private zoom = 2;
+
+  // Game state
+  private phase: GamePhase = 'title';
+  private zone: ZoneKind = 'surface';
+  private depth = 1;
+  private entryDepth = 1;
+  private forgeOpen = false;
+  private furnaceOpen = false;
+  private gemModalOpen = false;
+  private settingsOpen = false;
+  private settings: GameSettings = {
+    screenShake: true,
+    soundEnabled: true,
+    autoGodHit: false,
+  };
+
+  // Player
+  private px = 12 * TILE_SIZE;
+  private py = 13 * TILE_SIZE;
+  private pvx = 0;
+  private pvy = 0;
+  private pRadius = 10;
+  private pFacing = 1;
+  private walkDist = 0;
+  private hp = 100;
+  private maxHp = 100;
+  private invulnTimer = 0;
+  private hurtFlashTimer = 0;
+  private activeTool: ToolSlot = 'pickaxe';
+  private swingTimer = 0;
+  private swingDuration = 0.28;
+  private swingCooldown = 0;
+  private swingAngle = 0;
+  private swingHitIds = new Set<number>();
+  private swingTool: ToolSlot = 'pickaxe';
+
+  // Progression & Loot
+  private weapon: ForgedGearItem = { ...STARTER_WEAPON };
+  private pickaxe: ForgedGearItem = { ...STARTER_PICKAXE };
+  private armor: ForgedGearItem = { ...STARTER_ARMOR };
+  private stash: OreInventory = EMPTY_INVENTORY();
+  private satchel: OreInventory = EMPTY_INVENTORY();
+  private alloys: ForgedAlloy[] = [];
+  private essences = 0;
+  private satchelEssences = 0;
+  private gems: SocketGem[] = [];
+  private satchelGems: SocketGem[] = [];
+  private lightningArcs: Array<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    life: number;
+    maxLife: number;
+  }> = [];
+  private hazards: ElementalHazard[] = [];
+  private stats: RunStats = {
+    maxDepthReached: 1,
+    oresMined: 0,
+    monstersDefeated: 0,
+    itemsForged: 0,
+    alloysSmelted: 0,
+    essencesCollected: 0,
+    gemsFound: 0,
+  };
+  private lastDeathLostOres = 0;
+
+  // World
+  private surfaceTiles: Uint8Array;
+  private surfaceFlowers: Array<{ x: number; y: number; v: number }> = [];
+  private surfaceTrees: Array<{ x: number; y: number }> = [];
+  private caveGrid: CaveTileGrid | null = null;
+  private ores: OreNode[] = [];
+  private enemies: Enemy[] = [];
+  private pickups: Pickup[] = [];
+  private projectiles: Projectile[] = [];
+  private nextEntityId = 100;
+  private runSeed = 1337;
+
+  // Juice & Camera
+  private camX = 18 * TILE_SIZE;
+  private camY = 13 * TILE_SIZE;
+  private trauma = 0;
+  private hitstopTimer = 0;
+  private elapsed = 0;
+  private particles: Particle[] = [];
+  private particleCursor = 0;
+  private floatTexts: FloatingText[] = [];
+  private floatCursor = 0;
+  private toastText: string | null = null;
+  private toastTimer = 0;
+  private hintedPickaxe = false;
+
+  // Input
+  private keysHeld = new Set<string>();
+  private pointerScreenX = 0;
+  private pointerScreenY = 0;
+  private hasPointerMoved = false;
+  private mouseDown = false;
+  private attackBufferedTimer = 0;
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchAttackHeld = false;
+  private lastMoveDirX = 1;
+  private lastMoveDirY = 0;
+
+  private lastHudPush = 0;
+  private hudDirty = true;
+
+  constructor(canvas: HTMLCanvasElement, onHudUpdate: (snapshot: HudSnapshot) => void) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d')!;
+    this.lightCanvas = document.createElement('canvas');
+    this.lightCtx = this.lightCanvas.getContext('2d')!;
+    this.mapCacheCanvas = document.createElement('canvas');
+    this.mapCacheCtx = this.mapCacheCanvas.getContext('2d')!;
+    this.onHudUpdate = onHudUpdate;
+
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        size: 2,
+        color: '#fff',
+        life: 0,
+        maxLife: 1,
+        gravity: 0,
+      });
+    }
+    for (let i = 0; i < FLOAT_TEXT_POOL_SIZE; i++) {
+      this.floatTexts.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vy: -20,
+        text: '',
+        color: '#fff',
+        life: 0,
+        maxLife: 1,
+      });
+    }
+
+    this.surfaceTiles = this.buildSurfaceMap();
+    this.loadFromStorage();
+    this.syncBodyState();
+    this.bindEvents();
+    this.handleResize();
+    this.pushHud(true);
+  }
+
+  private buildSurfaceMap(): Uint8Array {
+    // 0 = grass, 1 = stone cobble courtyard, 2 = dirt path, 3 = fence/hedge boundary, 4 = cottage footprint, 5 = garden plot
+    const t = new Uint8Array(SURFACE_WIDTH * SURFACE_HEIGHT);
+    t.fill(0);
+
+    // Boundary rock/trees
+    for (let y = 0; y < SURFACE_HEIGHT; y++) {
+      for (let x = 0; x < SURFACE_WIDTH; x++) {
+        if (x <= 1 || x >= SURFACE_WIDTH - 2 || y <= 2 || y >= SURFACE_HEIGHT - 3) {
+          t[y * SURFACE_WIDTH + x] = 3;
+        }
+      }
+    }
+
+    // Smithy cobblestone courtyard
+    for (let y = 8; y <= 16; y++) {
+      for (let x = 4; x <= 13; x++) {
+        t[y * SURFACE_WIDTH + x] = 1;
+      }
+    }
+
+    // Cottage building back wall footprint (tx 5..12, ty 5..9)
+    for (let y = 5; y <= 9; y++) {
+      for (let x = 5; x <= 12; x++) {
+        t[y * SURFACE_WIDTH + x] = 4;
+      }
+    }
+
+    // Winding path from smithy through back garden to cave mouth
+    for (let x = 13; x <= 27; x++) {
+      t[12 * SURFACE_WIDTH + x] = 2;
+      if (x >= 24) {
+        t[11 * SURFACE_WIDTH + x] = 2;
+        t[13 * SURFACE_WIDTH + x] = 2;
+      }
+    }
+
+    // Raised garden beds
+    for (let x = 16; x <= 20; x++) {
+      t[8 * SURFACE_WIDTH + x] = 5;
+      t[9 * SURFACE_WIDTH + x] = 5;
+      t[15 * SURFACE_WIDTH + x] = 5;
+      t[16 * SURFACE_WIDTH + x] = 5;
+    }
+
+    // Decorative flowers and apple trees
+    this.surfaceFlowers = [
+      { x: 14.5, y: 10.2, v: 0 },
+      { x: 15.2, y: 14.2, v: 1 },
+      { x: 21.6, y: 9.5, v: 2 },
+      { x: 22.0, y: 15.2, v: 0 },
+      { x: 24.8, y: 15.0, v: 1 },
+      { x: 25.4, y: 8.6, v: 2 },
+    ];
+    this.surfaceTrees = [
+      { x: 14, y: 5 },
+      { x: 22, y: 5 },
+      { x: 29, y: 8 },
+      { x: 29, y: 15 },
+      { x: 22, y: 18 },
+      { x: 12, y: 18 },
+    ];
+
+    return t;
+  }
+
+  public startLoop(): void {
+    if (this.rafId !== null) return;
+    this.lastTime = performance.now();
+    const tick = (now: number) => {
+      const rawDt = (now - this.lastTime) / 1000;
+      this.lastTime = now;
+      const dt = Math.min(Math.max(rawDt, 0), 0.05);
+      this.update(dt);
+      this.render();
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  public destroy(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.unbindEvents();
+    this.resizeObserver?.disconnect();
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.canvas.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: true });
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    if (this.canvas.parentElement) {
+      this.resizeObserver.observe(this.canvas.parentElement);
+    }
+  }
+
+  private unbindEvents(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+  }
+
+  private handleResize(): void {
+    const parent = this.canvas.parentElement;
+    const w = parent ? parent.clientWidth : window.innerWidth;
+    const h = parent ? parent.clientHeight : window.innerHeight;
+    this.viewW = Math.max(320, w);
+    this.viewH = Math.max(240, h);
+    this.canvas.width = this.viewW;
+    this.canvas.height = this.viewH;
+    this.lightCanvas.width = this.viewW;
+    this.lightCanvas.height = this.viewH;
+    this.zoom = this.viewW < 640 ? 1.55 : 2.1;
+    this.ctx.imageSmoothingEnabled = false;
+  }
+
+  private onContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+  };
+
+  private onBlur = () => {
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAttackHeld = false;
+  };
+
+  private onVisibilityChange = () => {
+    if (document.hidden) {
+      this.keysHeld.clear();
+      this.mouseDown = false;
+      this.touchMoveX = 0;
+      this.touchMoveY = 0;
+      this.touchAttackHeld = false;
+    }
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    this.pointerScreenX = e.clientX;
+    this.pointerScreenY = e.clientY;
+    this.hasPointerMoved = true;
+  };
+
+  private onPointerDown = (e: PointerEvent) => {
+    if (
+      this.phase !== 'playing' ||
+      this.forgeOpen ||
+      this.furnaceOpen ||
+      this.gemModalOpen ||
+      this.settingsOpen
+    ) {
+      return;
+    }
+    if (e.pointerType === 'touch') return;
+    this.pointerScreenX = e.clientX;
+    this.pointerScreenY = e.clientY;
+    this.hasPointerMoved = true;
+
+    if (e.button === 2) {
+      // Right-click swings the alternate tool for seamless mining/fighting
+      const alt: ToolSlot = this.activeTool === 'weapon' ? 'pickaxe' : 'weapon';
+      this.activeTool = alt;
+      this.hudDirty = true;
+      this.triggerAttack();
+      return;
+    }
+
+    if (e.button === 0) {
+      this.mouseDown = true;
+      this.attackBufferedTimer = 0.12;
+    }
+  };
+
+  private onPointerUp = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    if (e.button === 0) {
+      this.mouseDown = false;
+    }
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    if (
+      this.phase !== 'playing' ||
+      this.forgeOpen ||
+      this.furnaceOpen ||
+      this.gemModalOpen ||
+      this.settingsOpen
+    ) {
+      return;
+    }
+    if (Math.abs(e.deltaY) > 2) {
+      this.setActiveTool(this.activeTool === 'weapon' ? 'pickaxe' : 'weapon');
+    }
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
+
+    const code = e.code;
+
+    if (this.settingsOpen) {
+      if (code === 'Escape') {
+        e.preventDefault();
+        this.setSettingsOpen(false);
+      }
+      return;
+    }
+
+    if (this.phase === 'title') {
+      if (code === 'Enter' || code === 'Space') {
+        e.preventDefault();
+        this.startGame(false);
+      }
+      return;
+    }
+
+    if (code === 'Escape' || code === 'KeyP') {
+      e.preventDefault();
+      if (this.forgeOpen) {
+        this.setForgeOpen(false);
+        return;
+      }
+      if (this.furnaceOpen) {
+        this.setFurnaceOpen(false);
+        return;
+      }
+      if (this.gemModalOpen) {
+        this.setGemModalOpen(false);
+        return;
+      }
+      if (this.phase === 'playing') {
+        this.setPaused(true);
+      } else if (this.phase === 'paused') {
+        this.setPaused(false);
+      }
+      return;
+    }
+
+    if (this.phase !== 'playing') return;
+
+    if (this.forgeOpen || this.furnaceOpen || this.gemModalOpen) {
+      if (code === 'KeyE') {
+        e.preventDefault();
+        if (this.forgeOpen) this.setForgeOpen(false);
+        if (this.furnaceOpen) this.setFurnaceOpen(false);
+        if (this.gemModalOpen) this.setGemModalOpen(false);
+      }
+      return;
+    }
+
+    this.keysHeld.add(code);
+
+    if (code === 'Digit1') {
+      this.setActiveTool('weapon');
+    } else if (code === 'Digit2') {
+      this.setActiveTool('pickaxe');
+    } else if (code === 'Tab') {
+      e.preventDefault();
+      this.setActiveTool(this.activeTool === 'weapon' ? 'pickaxe' : 'weapon');
+    } else if (code === 'Space' || code === 'KeyJ') {
+      e.preventDefault();
+      this.attackBufferedTimer = 0.12;
+    } else if (code === 'KeyE') {
+      e.preventDefault();
+      this.interact();
+    } else if (code === 'KeyQ') {
+      e.preventDefault();
+      if (this.zone === 'cave') {
+        this.returnHomeSafely();
+      }
+    } else if (code === 'KeyM') {
+      this.toggleMute();
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keysHeld.delete(e.code);
+  };
+
+  // Public API for React UI
+  public hasSavedProgress(): boolean {
+    return (
+      this.stats.itemsForged > 0 ||
+      this.stats.alloysSmelted > 0 ||
+      this.stats.oresMined > 0 ||
+      this.stats.essencesCollected > 0 ||
+      this.stats.gemsFound > 0 ||
+      this.alloys.length > 0 ||
+      this.essences > 0 ||
+      this.gems.length > 0 ||
+      ORE_ORDER.some((id) => (this.stash[id] ?? 0) > 0)
+    );
+  }
+
+  public startGame(freshReset: boolean): void {
+    if (freshReset) {
+      this.resetProgress();
+    }
+    this.phase = 'playing';
+    this.forgeOpen = false;
+    this.furnaceOpen = false;
+    this.gemModalOpen = false;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.canvas.focus();
+    this.enterSurface(true);
+    this.syncBodyState();
+    this.pushHud(true);
+  }
+
+  public wakeAtHearth(): void {
+    this.phase = 'playing';
+    this.forgeOpen = false;
+    this.furnaceOpen = false;
+    this.gemModalOpen = false;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.enterSurface(true);
+    this.showToast('Woke up safely at your hearth');
+    this.syncBodyState();
+    this.pushHud(true);
+  }
+
+  public setPaused(paused: boolean): void {
+    if (this.phase !== 'playing' && this.phase !== 'paused') return;
+    this.phase = paused ? 'paused' : 'playing';
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.syncBodyState();
+    this.pushHud(true);
+  }
+
+  public returnToTitle(): void {
+    this.phase = 'title';
+    this.forgeOpen = false;
+    this.furnaceOpen = false;
+    this.gemModalOpen = false;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.enterSurface(true);
+    this.syncBodyState();
+    this.pushHud(true);
+  }
+
+  public setActiveTool(tool: ToolSlot): void {
+    this.activeTool = tool;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setForgeOpen(open: boolean): void {
+    if (this.zone !== 'surface') return;
+    this.forgeOpen = open;
+    if (open) {
+      this.furnaceOpen = false;
+      this.gemModalOpen = false;
+    }
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAttackHeld = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setFurnaceOpen(open: boolean): void {
+    if (this.zone !== 'surface') return;
+    this.furnaceOpen = open;
+    if (open) {
+      this.forgeOpen = false;
+      this.gemModalOpen = false;
+    }
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAttackHeld = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setGemModalOpen(open: boolean): void {
+    if (this.zone !== 'surface') return;
+    this.gemModalOpen = open;
+    if (open) {
+      this.forgeOpen = false;
+      this.furnaceOpen = false;
+    }
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAttackHeld = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setTouchMove(x: number, y: number): void {
+    const len = Math.hypot(x, y);
+    if (len > 1) {
+      this.touchMoveX = x / len;
+      this.touchMoveY = y / len;
+    } else {
+      this.touchMoveX = x;
+      this.touchMoveY = y;
+    }
+    if (len > 0.15) {
+      this.hasPointerMoved = false;
+    }
+  }
+
+  public setTouchAttackHeld(held: boolean): void {
+    this.touchAttackHeld = held;
+    if (held) {
+      this.hasPointerMoved = false;
+      this.attackBufferedTimer = 0.12;
+    }
+  }
+
+  public setSettingsOpen(open: boolean): void {
+    this.settingsOpen = open;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAttackHeld = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setScreenShake(enabled: boolean): void {
+    this.settings = { ...this.settings, screenShake: enabled };
+    if (!enabled) {
+      this.trauma = 0;
+    }
+    this.saveSettings();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setSoundEnabled(enabled: boolean): void {
+    this.settings = { ...this.settings, soundEnabled: enabled };
+    sound.muted = !enabled;
+    this.saveSettings();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setAutoGodHit(enabled: boolean): void {
+    this.settings = { ...this.settings, autoGodHit: enabled };
+    this.saveSettings();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public redeemCode(rawCode: string): RedeemCodeResult {
+    const res = redeemSecretCode(rawCode, this.stash, this.settings);
+    if (res.ok) {
+      this.stash = res.nextStash;
+      this.settings = res.nextSettings;
+      sound.muted = !this.settings.soundEnabled;
+      if (res.code === 'ALLMINE') {
+        sound.playOreBreak();
+        this.saveToStorage();
+      } else if (res.code === 'SMACK') {
+        sound.playForgeHammer();
+        this.saveSettings();
+      }
+      this.showToast(
+        res.code === 'ALLMINE' ? 'ALLMINE: +99 of all ores & coal!' : 'SMACK: Auto God Hit enabled!',
+      );
+      this.hudDirty = true;
+      this.pushHud(true);
+    }
+    return res;
+  }
+
+  public toggleMute(): void {
+    this.setSoundEnabled(!this.settings.soundEnabled);
+  }
+
+  public triggerRopeHome(): void {
+    if (this.phase === 'playing' && this.zone === 'cave') {
+      this.returnHomeSafely();
+    }
+  }
+
+  public smeltAlloyAtFurnace(selectedOres: OreId[]): ForgedAlloy | null {
+    const res = smeltAlloy(this.stash, selectedOres);
+    if (!res) return null;
+    this.stash = res.nextStash;
+    this.alloys = [...this.alloys, res.alloy];
+    this.stats.alloysSmelted += 1;
+    sound.playForgeHammer();
+    this.spawnBurst(
+      FURNACE_TILE.x * TILE_SIZE + 16,
+      FURNACE_TILE.y * TILE_SIZE + 12,
+      20,
+      '#f97316',
+      res.alloy.highlight,
+    );
+    this.addTrauma(0.24);
+    this.showToast(`Smelted ${res.alloy.name}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return res.alloy;
+  }
+
+  public startForgeSession(ingredients: CrucibleIngredient[]): boolean {
+    const res = deductCrucibleIngredients(this.stash, this.alloys, ingredients);
+    if (!res) return false;
+    this.stash = res.nextStash;
+    this.alloys = res.nextAlloys;
+    sound.playTransition();
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public recordForgeComplete(item: ForgedGearItem, equipImmediately: boolean): void {
+    this.stats.itemsForged += 1;
+    sound.playForgeHammer();
+    this.spawnBurst(
+      ANVIL_TILE.x * TILE_SIZE + 16,
+      ANVIL_TILE.y * TILE_SIZE + 12,
+      24,
+      item.color,
+      item.accentColor,
+    );
+    this.addTrauma(0.32);
+    if (equipImmediately) {
+      this.equipForgedItem(item, false);
+    } else {
+      this.saveToStorage();
+      this.hudDirty = true;
+      this.pushHud(true);
+    }
+  }
+
+  public equipForgedItem(item: ForgedGearItem, playAudio = true): void {
+    if (item.category === 'weapon') {
+      this.weapon = { ...item };
+      this.activeTool = 'weapon';
+    } else if (item.category === 'pickaxe') {
+      this.pickaxe = { ...item };
+      this.activeTool = 'pickaxe';
+    } else {
+      this.armor = { ...item };
+      this.maxHp = item.maxHp || 100;
+      this.hp = this.maxHp;
+    }
+    if (playAudio) {
+      sound.playPickup();
+    }
+    this.showToast(`Equipped ${item.name}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public upgradeBagGem(gemId: string): boolean {
+    const res = upgradeGem(this.gems, gemId, this.essences);
+    if (!res) return false;
+    this.gems = res.nextGems;
+    this.essences = res.nextEssences;
+    const def = GEMS[res.upgradedGem.type];
+    sound.playForgeHammer();
+    this.spawnBurst(
+      ANVIL_TILE.x * TILE_SIZE + 16,
+      ANVIL_TILE.y * TILE_SIZE + 12,
+      14,
+      def.color,
+      def.highlight,
+    );
+    this.showToast(`Upgraded ${def.name} to Lv.${res.upgradedGem.level}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public upgradeWeaponGem(): boolean {
+    const res = upgradeWeaponInfusedGem(this.weapon, this.essences);
+    if (!res) return false;
+    this.weapon = res.nextWeapon;
+    this.essences = res.nextEssences;
+    const gem = this.weapon.infusedGem!;
+    const def = GEMS[gem.type];
+    sound.playForgeHammer();
+    this.spawnBurst(
+      ANVIL_TILE.x * TILE_SIZE + 16,
+      ANVIL_TILE.y * TILE_SIZE + 12,
+      14,
+      def.color,
+      def.highlight,
+    );
+    this.showToast(`Upgraded Sword ${def.name} to Lv.${gem.level}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public fuseGem(gemId: string): boolean {
+    const res = fuseGemToWeapon(this.weapon, this.gems, gemId);
+    if (!res) return false;
+    this.weapon = res.nextWeapon;
+    this.gems = res.nextGems;
+    const infused = this.weapon.infusedGem!;
+    const def = GEMS[infused.type];
+    const displayName = getGemDisplayName(infused);
+    sound.playPickup();
+    this.spawnBurst(
+      ANVIL_TILE.x * TILE_SIZE + 16,
+      ANVIL_TILE.y * TILE_SIZE + 12,
+      16,
+      infused.evolved ? def.evolvedColor : def.color,
+      infused.evolved ? def.evolvedHighlight : def.highlight,
+    );
+    this.showToast(
+      `Fused ${infused.evolved ? 'Evolved' : `Lv.${infused.level}`} ${displayName} (+${getGemElementalDamage(infused)} ${def.elementLabel})!`,
+    );
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public evolveBagGem(gemId: string): boolean {
+    const res = evolveGem(this.gems, gemId, this.essences);
+    if (!res) return false;
+    this.gems = res.nextGems;
+    this.essences = res.nextEssences;
+    const def = GEMS[res.evolvedGem.type];
+    sound.playForgeHammer();
+    this.spawnBurst(
+      ANVIL_TILE.x * TILE_SIZE + 16,
+      ANVIL_TILE.y * TILE_SIZE + 12,
+      24,
+      def.evolvedColor,
+      '#fef08a',
+    );
+    this.showToast(`Evolved into ${def.evolvedName}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public evolveWeaponGem(): boolean {
+    const res = evolveWeaponInfusedGem(this.weapon, this.essences);
+    if (!res) return false;
+    this.weapon = res.nextWeapon;
+    this.essences = res.nextEssences;
+    const gem = this.weapon.infusedGem!;
+    const def = GEMS[gem.type];
+    sound.playForgeHammer();
+    this.spawnBurst(
+      ANVIL_TILE.x * TILE_SIZE + 16,
+      ANVIL_TILE.y * TILE_SIZE + 12,
+      24,
+      def.evolvedColor,
+      '#fef08a',
+    );
+    this.showToast(`Evolved Sword Gem into ${def.evolvedName}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  private resetProgress(): void {
+    this.stash = EMPTY_INVENTORY();
+    this.satchel = EMPTY_INVENTORY();
+    this.alloys = [];
+    this.essences = 0;
+    this.satchelEssences = 0;
+    this.gems = [];
+    this.satchelGems = [];
+    this.weapon = { ...STARTER_WEAPON };
+    this.pickaxe = { ...STARTER_PICKAXE };
+    this.armor = { ...STARTER_ARMOR };
+    this.maxHp = this.armor.maxHp;
+    this.hp = this.maxHp;
+    this.entryDepth = 1;
+    this.stats = {
+      maxDepthReached: 1,
+      oresMined: 0,
+      monstersDefeated: 0,
+      itemsForged: 0,
+      alloysSmelted: 0,
+      essencesCollected: 0,
+      gemsFound: 0,
+    };
+    this.lastDeathLostOres = 0;
+    this.saveToStorage();
+  }
+
+  private enterSurface(healFull: boolean): void {
+    this.zone = 'surface';
+    this.mapCacheDirty = true;
+    this.caveGrid = null;
+    this.ores = [];
+    this.enemies = [];
+    this.pickups = [];
+    this.projectiles = [];
+    this.lightningArcs = [];
+    this.hazards = [];
+    this.px = 12 * TILE_SIZE + 16;
+    this.py = 12 * TILE_SIZE + 16;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.maxHp = this.armor.maxHp || 100;
+    if (healFull) {
+      this.hp = this.maxHp;
+    }
+    this.camX = this.px;
+    this.camY = this.py;
+    this.clampCameraToWorld();
+    this.hudDirty = true;
+  }
+
+  private enterCave(targetDepth: number): void {
+    const clampedDepth = Math.max(1, Math.min(MAX_CAVE_DEPTH, targetDepth));
+    this.zone = 'cave';
+    this.mapCacheDirty = true;
+    this.forgeOpen = false;
+    this.furnaceOpen = false;
+    this.gemModalOpen = false;
+    this.depth = clampedDepth;
+    if (clampedDepth > this.stats.maxDepthReached) {
+      this.stats.maxDepthReached = clampedDepth;
+      this.entryDepth = Math.min(clampedDepth, MAX_CAVE_DEPTH);
+    }
+
+    this.runSeed = (Date.now() & 0xffffff) + clampedDepth * 313;
+    const generated = generateCaveFloor(clampedDepth, this.runSeed);
+    this.caveGrid = generated.grid;
+    this.ores = generated.ores;
+    this.enemies = generated.enemies;
+    this.pickups = [];
+    this.projectiles = [];
+    this.lightningArcs = [];
+    this.hazards = [];
+
+    this.px = generated.grid.spawnX * TILE_SIZE + TILE_SIZE / 2;
+    this.py = generated.grid.spawnY * TILE_SIZE + TILE_SIZE / 2;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.camX = this.px;
+    this.camY = this.py;
+    this.clampCameraToWorld();
+
+    sound.playTransition();
+    const biome = getBiomeForDepth(clampedDepth);
+    const levelInRegion = getLevelInRegion(clampedDepth);
+    this.showToast(`Depth ${clampedDepth} (Lv ${levelInRegion}/${LEVELS_PER_REGION}) · ${biome.name}`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  private returnHomeSafely(): void {
+    const { nextStash, bankedTotal, summary } = bankSatchelToStash(this.stash, this.satchel);
+    this.stash = nextStash;
+    this.satchel = EMPTY_INVENTORY();
+
+    const bankedEssences = this.satchelEssences;
+    const bankedGemsCount = this.satchelGems.length;
+    if (bankedEssences > 0) {
+      this.essences += bankedEssences;
+      this.satchelEssences = 0;
+    }
+    if (bankedGemsCount > 0) {
+      this.gems = [...this.gems, ...this.satchelGems];
+      this.satchelGems = [];
+    }
+
+    sound.playHeal();
+    this.enterSurface(true);
+    let toast = bankedTotal > 0 ? summary : 'Returned to Garden Smithy';
+    if (bankedTotal === 0 && (bankedEssences > 0 || bankedGemsCount > 0)) {
+      const bits: string[] = [];
+      if (bankedEssences > 0) bits.push(`+${bankedEssences} Essence`);
+      if (bankedGemsCount > 0) bits.push(`+${bankedGemsCount} Gem${bankedGemsCount === 1 ? '' : 's'}`);
+      toast = `Banked ${bits.join(', ')}`;
+    }
+    this.showToast(toast);
+    this.saveToStorage();
+    this.pushHud(true);
+  }
+
+  private getCurrentPrompt(): InteractionPrompt | null {
+    if (this.phase !== 'playing' || this.forgeOpen || this.furnaceOpen || this.gemModalOpen) {
+      return null;
+    }
+
+    if (this.zone === 'surface') {
+      const distAnvil = Math.hypot(
+        this.px - (ANVIL_TILE.x * TILE_SIZE + 16),
+        this.py - (ANVIL_TILE.y * TILE_SIZE + 16),
+      );
+      const distFurnace = Math.hypot(
+        this.px - (FURNACE_TILE.x * TILE_SIZE + 16),
+        this.py - (FURNACE_TILE.y * TILE_SIZE + 16),
+      );
+      if (distFurnace < 54 && (distFurnace <= distAnvil || distAnvil >= 54)) {
+        return { id: 'furnace', label: 'Smelt Alloys at Furnace', keyHint: 'E' };
+      }
+      if (distAnvil < 54) {
+        return { id: 'forge', label: 'Forge Gear at Anvil', keyHint: 'E' };
+      }
+
+      const distHearth = Math.hypot(
+        this.px - (HEARTH_TILE.x * TILE_SIZE + 16),
+        this.py - (HEARTH_TILE.y * TILE_SIZE + 16),
+      );
+      if (distHearth < 48) {
+        return { id: 'hearth', label: 'Rest & Heal at Hearth', keyHint: 'E' };
+      }
+
+      const distSign = Math.hypot(
+        this.px - (SIGNPOST_TILE.x * TILE_SIZE + 16),
+        this.py - (SIGNPOST_TILE.y * TILE_SIZE + 16),
+      );
+      if (distSign < 48 && this.stats.maxDepthReached > 1) {
+        return {
+          id: 'hearth', // handled via signpost check in interact()
+          label: `Cave Start: Depth ${this.entryDepth} (Cycle)`,
+          keyHint: 'E',
+        };
+      }
+
+      const distCave = Math.hypot(
+        this.px - (CAVE_MOUTH_TILE.x * TILE_SIZE + 16),
+        this.py - (CAVE_MOUTH_TILE.y * TILE_SIZE + 16),
+      );
+      if (distCave < 60) {
+        return {
+          id: 'enter_cave',
+          label: `Enter Secret Cave (Depth ${this.entryDepth})`,
+          keyHint: 'E',
+        };
+      }
+      return null;
+    }
+
+    if (this.zone === 'cave' && this.caveGrid) {
+      const exitX = this.caveGrid.spawnX * TILE_SIZE + 16;
+      const exitY = (this.caveGrid.spawnY - 1) * TILE_SIZE + 16;
+      if (Math.hypot(this.px - exitX, this.py - exitY) < 48) {
+        return { id: 'exit_cave', label: 'Climb Ladder Home (Bank Ores)', keyHint: 'E' };
+      }
+
+      const downX = this.caveGrid.ladderDownX * TILE_SIZE + 16;
+      const downY = this.caveGrid.ladderDownY * TILE_SIZE + 16;
+      if (this.depth < MAX_CAVE_DEPTH && Math.hypot(this.px - downX, this.py - downY) < 48) {
+        return {
+          id: 'descend',
+          label: `Descend to Depth ${this.depth + 1}`,
+          keyHint: 'E',
+        };
+      }
+    }
+
+    return null;
+  }
+
+  public interact(): void {
+    if (this.phase !== 'playing') return;
+
+    if (this.zone === 'surface') {
+      const distAnvil = Math.hypot(
+        this.px - (ANVIL_TILE.x * TILE_SIZE + 16),
+        this.py - (ANVIL_TILE.y * TILE_SIZE + 16),
+      );
+      const distFurnace = Math.hypot(
+        this.px - (FURNACE_TILE.x * TILE_SIZE + 16),
+        this.py - (FURNACE_TILE.y * TILE_SIZE + 16),
+      );
+      if (distFurnace < 54 && (distFurnace <= distAnvil || distAnvil >= 54)) {
+        this.setFurnaceOpen(true);
+        return;
+      }
+      if (distAnvil < 54) {
+        this.setForgeOpen(true);
+        return;
+      }
+
+      const distHearth = Math.hypot(
+        this.px - (HEARTH_TILE.x * TILE_SIZE + 16),
+        this.py - (HEARTH_TILE.y * TILE_SIZE + 16),
+      );
+      if (distHearth < 48) {
+        this.hp = this.maxHp;
+        sound.playHeal();
+        this.spawnBurst(this.px, this.py, 10, '#4ade80', '#fde047');
+        this.showToast('Restored full HP at the Hearth');
+        this.hudDirty = true;
+        return;
+      }
+
+      const distSign = Math.hypot(
+        this.px - (SIGNPOST_TILE.x * TILE_SIZE + 16),
+        this.py - (SIGNPOST_TILE.y * TILE_SIZE + 16),
+      );
+      if (distSign < 48 && this.stats.maxDepthReached > 1) {
+        const cap = Math.min(MAX_CAVE_DEPTH, this.stats.maxDepthReached);
+        const checkpoints: number[] = [];
+        for (let d = 1; d <= cap; d += LEVELS_PER_REGION) {
+          checkpoints.push(d);
+        }
+        if (!checkpoints.includes(cap)) {
+          checkpoints.push(cap);
+        }
+        const curIdx = checkpoints.indexOf(this.entryDepth);
+        this.entryDepth = checkpoints[(curIdx + 1) % checkpoints.length];
+        sound.playPickup();
+        this.showToast(`Cave rope set to Depth ${this.entryDepth}`);
+        this.hudDirty = true;
+        return;
+      }
+
+      const distCave = Math.hypot(
+        this.px - (CAVE_MOUTH_TILE.x * TILE_SIZE + 16),
+        this.py - (CAVE_MOUTH_TILE.y * TILE_SIZE + 16),
+      );
+      if (distCave < 60) {
+        this.enterCave(this.entryDepth);
+        return;
+      }
+    } else if (this.zone === 'cave' && this.caveGrid) {
+      const exitX = this.caveGrid.spawnX * TILE_SIZE + 16;
+      const exitY = (this.caveGrid.spawnY - 1) * TILE_SIZE + 16;
+      if (Math.hypot(this.px - exitX, this.py - exitY) < 48) {
+        this.returnHomeSafely();
+        return;
+      }
+
+      const downX = this.caveGrid.ladderDownX * TILE_SIZE + 16;
+      const downY = this.caveGrid.ladderDownY * TILE_SIZE + 16;
+      if (this.depth < MAX_CAVE_DEPTH && Math.hypot(this.px - downX, this.py - downY) < 48) {
+        this.enterCave(this.depth + 1);
+      }
+    }
+  }
+
+  private screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    return {
+      x: (sx - this.viewW / 2) / this.zoom + this.camX,
+      y: (sy - this.viewH / 2) / this.zoom + this.camY,
+    };
+  }
+
+  private update(dt: number): void {
+    this.elapsed += dt;
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) {
+        this.toastText = null;
+        this.hudDirty = true;
+      }
+    }
+
+    this.trauma = Math.max(0, this.trauma - dt * 2.4);
+    this.updateParticles(dt);
+    this.updateFloatingTexts(dt);
+
+    // Ambient embers & garden fireflies even on title screen!
+    if (this.zone === 'surface' && Math.random() < dt * 10) {
+      this.spawnEmber(
+        FURNACE_TILE.x * TILE_SIZE + 12 + Math.random() * 8,
+        FURNACE_TILE.y * TILE_SIZE + 10,
+      );
+    }
+    if (this.zone === 'surface' && Math.random() < dt * 4) {
+      this.spawnFirefly(
+        (13 + Math.random() * 14) * TILE_SIZE,
+        (7 + Math.random() * 10) * TILE_SIZE,
+      );
+    }
+
+    if (this.phase === 'title') {
+      // Frame the smithy cottage, glowing furnace, garden path, and secret cave on the right of the screen
+      const targetX = 14.5 * TILE_SIZE + Math.sin(this.elapsed * 0.25) * 2.5 * TILE_SIZE;
+      const targetY = 11.2 * TILE_SIZE + Math.cos(this.elapsed * 0.18) * 0.6 * TILE_SIZE;
+      this.camX += (targetX - this.camX) * Math.min(1, dt * 3);
+      this.camY += (targetY - this.camY) * Math.min(1, dt * 3);
+      return;
+    }
+
+    if (
+      this.phase !== 'playing' ||
+      this.forgeOpen ||
+      this.furnaceOpen ||
+      this.gemModalOpen ||
+      this.settingsOpen
+    ) {
+      return;
+    }
+
+    // Hitstop freezes simulation physics briefly while rendering & shake continue
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer -= dt;
+      return;
+    }
+
+    // Timers
+    if (this.invulnTimer > 0) this.invulnTimer -= dt;
+    if (this.hurtFlashTimer > 0) this.hurtFlashTimer -= dt;
+    if (this.swingCooldown > 0) this.swingCooldown -= dt;
+    if (this.swingTimer > 0) this.swingTimer -= dt;
+    if (this.attackBufferedTimer > 0) this.attackBufferedTimer -= dt;
+    if ((this.mouseDown || this.touchAttackHeld) && this.swingCooldown <= 0) {
+      this.attackBufferedTimer = 0.08;
+    }
+
+    // Player Movement (Keyboard + Analog Touch Joystick)
+    let ix = this.touchMoveX;
+    let iy = this.touchMoveY;
+    if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) ix -= 1;
+    if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) ix += 1;
+    if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) iy -= 1;
+    if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) iy += 1;
+
+    const inputLen = Math.hypot(ix, iy);
+    if (inputLen > 1) {
+      ix /= inputLen;
+      iy /= inputLen;
+    }
+    if (inputLen > 0.12) {
+      this.lastMoveDirX = ix / (inputLen > 1 ? 1 : inputLen);
+      this.lastMoveDirY = iy / (inputLen > 1 ? 1 : inputLen);
+      if (Math.abs(ix) > 0.08) this.pFacing = ix > 0 ? 1 : -1;
+    }
+
+    const moveSpeed = 148;
+    this.pvx += (ix * moveSpeed - this.pvx) * Math.min(1, dt * 16);
+    this.pvy += (iy * moveSpeed - this.pvy) * Math.min(1, dt * 16);
+
+    const prevX = this.px;
+    const prevY = this.py;
+    this.moveCircleWithCollisions(this.pvx * dt, this.pvy * dt);
+    this.walkDist += Math.hypot(this.px - prevX, this.py - prevY);
+
+    // Buffered Attack / Mine
+    if (this.attackBufferedTimer > 0 && this.swingCooldown <= 0) {
+      this.attackBufferedTimer = 0;
+      this.triggerAttack(ix, iy);
+    }
+
+    // Active swing hit detection
+    if (this.swingTimer > 0 && this.swingTimer > this.swingDuration * 0.2) {
+      this.processSwingHits();
+    }
+
+    // Walk directly into cave entrance archway on surface to descend smoothly
+    if (this.zone === 'surface') {
+      const caveMouthX = CAVE_MOUTH_TILE.x * TILE_SIZE + 16;
+      const caveMouthY = CAVE_MOUTH_TILE.y * TILE_SIZE + 16;
+      if (Math.hypot(this.px - caveMouthX, this.py - caveMouthY) < 20) {
+        this.enterCave(this.entryDepth);
+        return;
+      }
+      // Gentle garden regen
+      if (this.hp < this.maxHp) {
+        this.hp = Math.min(this.maxHp, this.hp + dt * 6);
+      }
+    }
+
+    if (this.zone === 'cave') {
+      this.updateOres(dt);
+      this.updatePickups(dt);
+      this.updateEnemies(dt);
+      this.updateHazards(dt);
+      this.updateProjectiles(dt);
+      for (let i = this.lightningArcs.length - 1; i >= 0; i--) {
+        this.lightningArcs[i].life -= dt;
+        if (this.lightningArcs[i].life <= 0) {
+          this.lightningArcs.splice(i, 1);
+        }
+      }
+    }
+
+    // Smooth camera follow clamped within world bounds
+    const followRate = Math.min(1, dt * 9);
+    this.camX += (this.px - this.camX) * followRate;
+    this.camY += (this.py - this.camY) * followRate;
+    this.clampCameraToWorld();
+
+    // Periodic HUD sync (only when dirty or every ~120ms for proximity prompts)
+    if (this.hudDirty || this.elapsed - this.lastHudPush > 0.12) {
+      this.pushHud(false);
+    }
+  }
+
+  private clampCameraToWorld(): void {
+    const worldW =
+      this.zone === 'surface'
+        ? SURFACE_WIDTH * TILE_SIZE
+        : (this.caveGrid?.width ?? 42) * TILE_SIZE;
+    const worldH =
+      this.zone === 'surface'
+        ? SURFACE_HEIGHT * TILE_SIZE
+        : (this.caveGrid?.height ?? 32) * TILE_SIZE;
+    const halfViewW = this.viewW / (2 * this.zoom);
+    const halfViewH = this.viewH / (2 * this.zoom);
+    if (worldW > halfViewW * 2) {
+      this.camX = Math.max(halfViewW, Math.min(worldW - halfViewW, this.camX));
+    } else {
+      this.camX = worldW / 2;
+    }
+    if (worldH > halfViewH * 2) {
+      this.camY = Math.max(halfViewH, Math.min(worldH - halfViewH, this.camY));
+    } else {
+      this.camY = worldH / 2;
+    }
+  }
+
+  private triggerAttack(ix = 0, iy = 0): void {
+    const isPick = this.activeTool === 'pickaxe';
+    this.swingTool = this.activeTool;
+    this.swingDuration = isPick ? (this.pickaxe.mineCooldown || 0.32) : (this.weapon.cooldown || 0.3);
+    this.swingTimer = this.swingDuration;
+    this.swingCooldown = this.swingDuration;
+    this.swingHitIds.clear();
+
+    if (this.hasPointerMoved) {
+      const worldAim = this.screenToWorld(this.pointerScreenX, this.pointerScreenY);
+      const dx = worldAim.x - this.px;
+      const dy = worldAim.y - this.py;
+      if (Math.hypot(dx, dy) > 4) {
+        this.swingAngle = Math.atan2(dy, dx);
+        if (Math.abs(dx) > 2) this.pFacing = dx > 0 ? 1 : -1;
+      } else {
+        this.swingAngle = this.pFacing > 0 ? 0 : Math.PI;
+      }
+    } else if (Math.hypot(ix, iy) > 0.12) {
+      this.swingAngle = Math.atan2(iy, ix);
+    } else if (Math.hypot(this.lastMoveDirX, this.lastMoveDirY) > 0.12) {
+      this.swingAngle = Math.atan2(this.lastMoveDirY, this.lastMoveDirX);
+    } else {
+      this.swingAngle = this.pFacing > 0 ? 0 : Math.PI;
+    }
+
+    sound.playSwing(isPick);
+  }
+
+  private processSwingHits(): void {
+    if (this.zone !== 'cave') return;
+    const isPick = this.swingTool === 'pickaxe';
+    const reach = isPick ? 48 : (this.weapon.range || 52);
+    const arcHalf = isPick ? 1.05 : 1.25;
+
+    // 1. Check Ore Veins
+    for (let i = this.ores.length - 1; i >= 0; i--) {
+      const ore = this.ores[i];
+      if (this.swingHitIds.has(ore.id)) continue;
+      const dx = ore.x - this.px;
+      const dy = ore.y - this.py;
+      const dist = Math.hypot(dx, dy);
+      if (dist > reach + 14) continue;
+      const angleDiff = Math.abs(this.normalizeAngle(Math.atan2(dy, dx) - this.swingAngle));
+      if (angleDiff > arcHalf && dist > 22) continue;
+
+      this.swingHitIds.add(ore.id);
+
+      if (!isPick) {
+        // Weapon hits ores softly and gives helpful clue once
+        ore.hp -= 3;
+        ore.hitFlashTimer = 0.06;
+        ore.shakeTimer = 0.14;
+        sound.playMineHit(false);
+        this.spawnBurst(ore.x, ore.y, 4, '#94a3b8', '#cbd5e1');
+        if (!this.hintedPickaxe) {
+          this.hintedPickaxe = true;
+          this.spawnFloatingText(ore.x, ore.y - 16, 'Press [2] Pickaxe!', '#fde047');
+        }
+      } else {
+        const hit = computeMiningHit(this.pickaxe, ore.tierRequired);
+        ore.hp -= hit.damage;
+        ore.hitFlashTimer = 0.07;
+        ore.shakeTimer = 0.18;
+        sound.playMineHit(hit.effective);
+        // Keep stone rock sparks neutral before cracking so contained ores stay hidden
+        this.spawnBurst(ore.x, ore.y, hit.effective ? 7 : 4, '#94a3b8', '#e2e8f0');
+        if (!hit.effective) {
+          this.spawnFloatingText(
+            ore.x,
+            ore.y - 14,
+            `Hard! Need T${hit.requiredTier} Pick`,
+            '#fda4af',
+          );
+        } else {
+          this.spawnFloatingText(ore.x, ore.y - 12, `-${hit.damage}`, '#e2e8f0');
+        }
+      }
+
+      if (ore.hp <= 0) {
+        this.breakOreNode(i);
+      }
+    }
+
+    // 2. Check Enemies
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const enemy = this.enemies[i];
+      if (enemy.state === 'ko' || this.swingHitIds.has(enemy.id)) continue;
+      const dx = enemy.x - this.px;
+      const dy = enemy.y - this.py;
+      const dist = Math.hypot(dx, dy);
+      if (dist > reach + enemy.radius) continue;
+      const angleDiff = Math.abs(this.normalizeAngle(Math.atan2(dy, dx) - this.swingAngle));
+      if (angleDiff > arcHalf && dist > 24) continue;
+
+      this.swingHitIds.add(enemy.id);
+      const hit = computeWeaponHit(
+        this.weapon,
+        enemy.hp,
+        dx,
+        dy,
+        isPick,
+      );
+      enemy.hp -= hit.totalDamage;
+      enemy.vx += hit.knockbackVx;
+      enemy.vy += hit.knockbackVy;
+      enemy.hitFlashTimer = 0.06;
+
+      // Apply elemental effects from fused gem (and Lv.5 evolved effects)
+      if (hit.element && hit.elementalDamage > 0) {
+        if (hit.element === 'fire') {
+          enemy.burnTimer = hit.evolved ? 4.0 : 3.0;
+          enemy.burnDps = Math.max(enemy.burnDps ?? 0, Math.max(2, Math.round(hit.elementalDamage * 0.6)));
+          if (hit.evolved) {
+            this.hazards.push({
+              id: this.nextEntityId++,
+              kind: 'lava',
+              x: enemy.x,
+              y: enemy.y,
+              radius: 26,
+              life: 3.8,
+              maxLife: 3.8,
+              tickAccum: 0.15,
+              dps: Math.max(8, Math.round(hit.elementalDamage * 0.45)),
+            });
+            this.spawnBurst(enemy.x, enemy.y, 10, '#ea580c', '#facc15');
+            this.spawnFloatingText(enemy.x, enemy.y - 24, 'Lava!', '#fb923c');
+          }
+        } else if (hit.element === 'ice') {
+          enemy.chillTimer = hit.evolved ? 4.0 : 2.6;
+          if (hit.evolved) {
+            this.hazards.push({
+              id: this.nextEntityId++,
+              kind: 'ice_pillar',
+              x: enemy.x,
+              y: enemy.y,
+              radius: 24,
+              life: 2.5,
+              maxLife: 2.5,
+              tickAccum: 0,
+              dps: 0,
+            });
+            for (const target of this.enemies) {
+              if (target.state === 'ko' || target.hp <= 0) continue;
+              if (Math.hypot(target.x - enemy.x, target.y - enemy.y) <= 28 + target.radius) {
+                target.freezeTimer = 2.2;
+                target.chillTimer = 4.0;
+                target.vx = 0;
+                target.vy = 0;
+              }
+            }
+            this.spawnBurst(enemy.x, enemy.y, 12, '#0ea5e9', '#e0f2fe');
+            this.spawnFloatingText(enemy.x, enemy.y - 24, 'Frozen!', '#7dd3fc');
+          }
+        } else if (hit.element === 'poison') {
+          enemy.poisonTimer = hit.evolved ? 5.0 : 4.0;
+          enemy.poisonDps = Math.max(enemy.poisonDps ?? 0, Math.max(2, Math.round(hit.elementalDamage * 0.5)));
+          if (hit.evolved) {
+            this.hazards.push({
+              id: this.nextEntityId++,
+              kind: 'toxic_cloud',
+              x: enemy.x,
+              y: enemy.y,
+              radius: 40,
+              life: 4.4,
+              maxLife: 4.4,
+              tickAccum: 0.15,
+              dps: Math.max(7, Math.round(hit.elementalDamage * 0.4)),
+            });
+            this.spawnBurst(enemy.x, enemy.y, 12, '#22c55e', '#bef264');
+            this.spawnFloatingText(enemy.x, enemy.y - 24, 'Toxic Cloud!', '#4ade80');
+          }
+        } else if (hit.element === 'lightning') {
+          const livingCandidates = this.enemies.filter(
+            (other) => other.id !== enemy.id && other.state !== 'ko' && other.hp > 0,
+          );
+          const chainTargets = selectLightningChainTargets(
+            enemy.id,
+            enemy.x,
+            enemy.y,
+            livingCandidates,
+            TOPAZ_CHAIN_MAX_TARGETS,
+            hit.evolved ? 158 : 148,
+          );
+          let sourceX = enemy.x;
+          let sourceY = enemy.y;
+
+          chainTargets.forEach((chainTarget, hop) => {
+            const hopMult = Math.max(0.55, 0.85 - hop * 0.1);
+            const chainDmg = Math.max(3, Math.round(hit.elementalDamage * hopMult));
+            chainTarget.hp -= chainDmg;
+            chainTarget.hitFlashTimer = 0.08;
+            this.lightningArcs.push({
+              x1: sourceX,
+              y1: sourceY,
+              x2: chainTarget.x,
+              y2: chainTarget.y,
+              life: 0.25,
+              maxLife: 0.25,
+            });
+            this.spawnBurst(chainTarget.x, chainTarget.y, 7, '#facc15', '#fef9c3');
+            this.spawnFloatingText(
+              chainTarget.x,
+              chainTarget.y - 14,
+              `Chain ${chainDmg}`,
+              '#fef08a',
+            );
+            if (chainTarget.hp <= 0) {
+              chainTarget.state = 'ko';
+              chainTarget.koTimer = 0.3;
+              chainTarget.hasToken = false;
+              this.stats.monstersDefeated += 1;
+              this.dropMonsterLoot(chainTarget);
+              this.hudDirty = true;
+            }
+            sourceX = chainTarget.x;
+            sourceY = chainTarget.y;
+          });
+
+          if (hit.evolved) {
+            const activeClouds = this.hazards.filter((h) => h.kind === 'thunder_cloud');
+            if (activeClouds.length >= 3) {
+              const oldestIdx = this.hazards.findIndex((h) => h.kind === 'thunder_cloud');
+              if (oldestIdx >= 0) this.hazards.splice(oldestIdx, 1);
+            }
+            this.hazards.push({
+              id: this.nextEntityId++,
+              kind: 'thunder_cloud',
+              x: enemy.x,
+              y: enemy.y,
+              radius: 135,
+              life: 5.2,
+              maxLife: 5.2,
+              tickAccum: 0.35,
+              dps: Math.max(14, Math.round(hit.elementalDamage * 0.72)),
+            });
+            this.spawnBurst(enemy.x, enemy.y - 24, 14, '#facc15', '#ffffff');
+            this.spawnFloatingText(enemy.x, enemy.y - 26, 'Thunder Cloud!', '#fde047');
+          }
+        }
+      }
+
+      sound.playEnemyHit(hit.isKill);
+      this.spawnFloatingText(
+        enemy.x,
+        enemy.y - 16,
+        `${hit.totalDamage}`,
+        isPick ? '#cbd5e1' : (hit.elementColor ?? '#fde047'),
+      );
+      this.spawnBurst(
+        enemy.x,
+        enemy.y,
+        hit.isKill ? 18 : 8,
+        hit.elementColor ?? '#f8fafc',
+        '#fb923c',
+      );
+      this.addTrauma(hit.isKill ? 0.38 : 0.2);
+      this.hitstopTimer = hit.isKill ? 0.05 : 0.03;
+
+      if (enemy.hp <= 0) {
+        enemy.state = 'ko';
+        enemy.koTimer = 0.3;
+        enemy.hasToken = false;
+        this.stats.monstersDefeated += 1;
+        this.dropMonsterLoot(enemy);
+        this.hudDirty = true;
+      }
+    }
+  }
+
+  private breakOreNode(index: number): void {
+    const ore = this.ores[index];
+    this.ores.splice(index, 1);
+    sound.playOreBreak();
+    this.addTrauma(0.28);
+    this.hitstopTimer = 0.04;
+    this.spawnBurst(ore.x, ore.y, 10, '#94a3b8', '#e2e8f0');
+
+    for (const entry of ore.drops) {
+      const oreDef = ORES[entry.oreId];
+      this.spawnBurst(ore.x, ore.y, 6, oreDef.color, oreDef.highlight);
+      for (let k = 0; k < entry.amount; k++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 48 + Math.random() * 58;
+        this.pickups.push({
+          id: this.nextEntityId++,
+          kind: 'ore',
+          oreId: entry.oreId,
+          x: ore.x,
+          y: ore.y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          z: 6,
+          vz: 75 + Math.random() * 35,
+          amount: 1,
+          age: 0,
+        });
+      }
+    }
+
+    // Occasionally reveal a Lv.1 elemental gem inside rare cave rocks
+    if (ore.gemDrop) {
+      const gemDef = GEMS[ore.gemDrop];
+      const ang = Math.random() * Math.PI * 2;
+      this.spawnBurst(ore.x, ore.y, 12, gemDef.color, gemDef.highlight);
+      this.pickups.push({
+        id: this.nextEntityId++,
+        kind: 'gem',
+        oreId: 'coal',
+        gemType: ore.gemDrop,
+        gemLevel: 1,
+        x: ore.x,
+        y: ore.y,
+        vx: Math.cos(ang) * 52,
+        vy: Math.sin(ang) * 52,
+        z: 9,
+        vz: 110,
+        amount: 1,
+        age: 0,
+      });
+    }
+  }
+
+  private dropMonsterLoot(enemy: Enemy): void {
+    const cfg = ENEMY_CONFIGS[enemy.kind];
+    const oreId = cfg.drops[Math.floor(Math.random() * cfg.drops.length)];
+    const ang = Math.random() * Math.PI * 2;
+    this.pickups.push({
+      id: this.nextEntityId++,
+      kind: 'ore',
+      oreId,
+      x: enemy.x,
+      y: enemy.y,
+      vx: Math.cos(ang) * 40,
+      vy: Math.sin(ang) * 40,
+      z: 6,
+      vz: 80,
+      amount: 1,
+      age: 0,
+    });
+
+    // Monsters always drop Essences used to level up elemental gems
+    const essenceAmount = getMonsterEssenceDrop(enemy.kind, this.depth);
+    const eAng = ang + Math.PI * 0.85;
+    this.spawnBurst(enemy.x, enemy.y, 8, '#a855f7', '#f0abfc');
+    this.pickups.push({
+      id: this.nextEntityId++,
+      kind: 'essence',
+      oreId: 'coal',
+      x: enemy.x,
+      y: enemy.y,
+      vx: Math.cos(eAng) * 46,
+      vy: Math.sin(eAng) * 46,
+      z: 8,
+      vz: 95,
+      amount: essenceAmount,
+      age: 0,
+    });
+  }
+
+  private updateOres(dt: number): void {
+    for (const ore of this.ores) {
+      if (ore.hitFlashTimer > 0) ore.hitFlashTimer -= dt;
+      if (ore.shakeTimer > 0) ore.shakeTimer -= dt;
+    }
+  }
+
+  private updatePickups(dt: number): void {
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      const p = this.pickups[i];
+      p.age += dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= Math.pow(0.05, dt);
+      p.vy *= Math.pow(0.05, dt);
+
+      if (p.z > 0 || p.vz > 0) {
+        p.z += p.vz * dt;
+        p.vz -= 260 * dt;
+        if (p.z <= 0) {
+          p.z = 0;
+          p.vz = 0;
+        }
+      }
+
+      const dx = this.px - p.x;
+      const dy = this.py - p.y;
+      const dist = Math.hypot(dx, dy);
+      if (p.age > 0.18 && dist < 82) {
+        const pull = 280;
+        p.x += (dx / (dist || 1)) * pull * dt;
+        p.y += (dy / (dist || 1)) * pull * dt;
+      }
+
+      if (p.age > 0.14 && dist < 18) {
+        if (p.kind === 'essence') {
+          this.satchelEssences += p.amount;
+          this.stats.essencesCollected += p.amount;
+          sound.playPickup();
+          this.spawnFloatingText(p.x, p.y - 10, `+${p.amount} Essence`, '#f0abfc');
+        } else if (p.kind === 'gem' && p.gemType) {
+          const def = GEMS[p.gemType];
+          const found: SocketGem = {
+            id: `gem_${Date.now()}_${this.nextEntityId++}`,
+            type: p.gemType,
+            level: 1,
+          };
+          this.satchelGems = [...this.satchelGems, found];
+          this.stats.gemsFound += 1;
+          sound.playPickup();
+          this.spawnFloatingText(p.x, p.y - 12, `+1 Lv.1 ${def.name}`, def.highlight);
+          this.showToast(`Found Lv.1 ${def.name} Gem!`);
+        } else {
+          this.satchel[p.oreId] = (this.satchel[p.oreId] ?? 0) + p.amount;
+          this.stats.oresMined += p.amount;
+          sound.playPickup();
+          const def = ORES[p.oreId];
+          this.spawnFloatingText(p.x, p.y - 10, `+${p.amount} ${def.shortName}`, def.highlight);
+        }
+        this.pickups.splice(i, 1);
+        this.hudDirty = true;
+      }
+    }
+  }
+
+  private updateEnemies(dt: number): void {
+    // Count current attack tokens (max 3 concurrent attackers for fair readable crowds)
+    let activeTokens = 0;
+    for (const e of this.enemies) {
+      if (e.hasToken) activeTokens++;
+    }
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (e.hitFlashTimer > 0) e.hitFlashTimer -= dt;
+
+      if (e.state === 'ko') {
+        e.koTimer -= dt;
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+        e.vx *= Math.pow(0.05, dt);
+        e.vy *= Math.pow(0.05, dt);
+        if (e.koTimer <= 0) {
+          this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
+      const dx = this.px - e.x;
+      const dy = this.py - e.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const nx = dx / dist;
+      const ny = dy / dist;
+
+      const isFrozen = Boolean(e.freezeTimer && e.freezeTimer > 0);
+      if (isFrozen) {
+        e.freezeTimer = Math.max(0, (e.freezeTimer ?? 0) - dt);
+        e.vx = 0;
+        e.vy = 0;
+        e.hasToken = false;
+      } else {
+        if (Math.abs(dx) > 3) e.facing = dx > 0 ? 1 : -1;
+
+        const aggroRange = 290;
+        e.stateTimer -= dt;
+
+        if (dist > aggroRange) {
+          e.hasToken = false;
+          e.state = 'idle';
+          e.vx *= Math.pow(0.05, dt);
+          e.vy *= Math.pow(0.05, dt);
+        } else {
+        // Acquire token if needed
+        if (!e.hasToken && activeTokens < 3) {
+          e.hasToken = true;
+          activeTokens++;
+        }
+
+        if (e.policy === 'hop_chaser') {
+          if (e.state === 'idle' && e.stateTimer <= 0) {
+            e.state = 'move';
+            e.stateTimer = 0.42;
+            const spd = e.hasToken ? e.speed * 1.45 : e.speed * 0.7;
+            e.vx = nx * spd;
+            e.vy = ny * spd;
+          } else if (e.state === 'move' && e.stateTimer <= 0) {
+            e.state = 'idle';
+            e.stateTimer = 0.45 + Math.random() * 0.25;
+          } else if (e.state === 'idle') {
+            e.vx *= Math.pow(0.02, dt);
+            e.vy *= Math.pow(0.02, dt);
+          }
+        } else if (e.policy === 'orbiter') {
+          e.orbitAngle += dt * 1.9;
+          if (e.state === 'idle' || e.state === 'move') {
+            const desiredDist = 78;
+            const radialPush = (dist - desiredDist) * 1.4;
+            const tangX = -ny;
+            const tangY = nx;
+            const spd = e.speed;
+            e.vx += ((nx * radialPush + tangX * spd * 0.85) - e.vx) * Math.min(1, dt * 6);
+            e.vy += ((ny * radialPush + tangY * spd * 0.85) - e.vy) * Math.min(1, dt * 6);
+            if (e.hasToken && dist < 130 && e.stateTimer <= 0) {
+              e.state = 'windup';
+              e.stateTimer = 0.35;
+              e.dirX = nx;
+              e.dirY = ny;
+            }
+          } else if (e.state === 'windup') {
+            e.vx *= Math.pow(0.04, dt);
+            e.vy *= Math.pow(0.04, dt);
+            if (e.stateTimer <= 0) {
+              e.state = 'active';
+              e.stateTimer = 0.26;
+              e.vx = e.dirX * e.speed * 2.3;
+              e.vy = e.dirY * e.speed * 2.3;
+            }
+          } else if (e.state === 'active') {
+            if (e.stateTimer <= 0) {
+              e.state = 'recover';
+              e.stateTimer = 0.75;
+            }
+          } else if (e.state === 'recover') {
+            e.vx *= Math.pow(0.08, dt);
+            e.vy *= Math.pow(0.08, dt);
+            if (e.stateTimer <= 0) {
+              e.state = 'move';
+              e.stateTimer = 1.1;
+            }
+          }
+        } else if (e.policy === 'charger') {
+          if (e.state === 'idle' || e.state === 'move') {
+            e.vx += (nx * e.speed * 0.75 - e.vx) * Math.min(1, dt * 5);
+            e.vy += (ny * e.speed * 0.75 - e.vy) * Math.min(1, dt * 5);
+            if (e.hasToken && dist < 175 && e.stateTimer <= 0) {
+              e.state = 'windup';
+              e.stateTimer = 0.52;
+              e.dirX = nx;
+              e.dirY = ny;
+            }
+          } else if (e.state === 'windup') {
+            e.vx *= Math.pow(0.02, dt);
+            e.vy *= Math.pow(0.02, dt);
+            if (e.stateTimer <= 0) {
+              e.state = 'active';
+              e.stateTimer = 0.36;
+              e.vx = e.dirX * e.speed * 3.4;
+              e.vy = e.dirY * e.speed * 3.4;
+            }
+          } else if (e.state === 'active') {
+            if (e.stateTimer <= 0) {
+              e.state = 'recover';
+              e.stateTimer = 0.85;
+            }
+          } else if (e.state === 'recover') {
+            e.vx *= Math.pow(0.04, dt);
+            e.vy *= Math.pow(0.04, dt);
+            if (e.stateTimer <= 0) {
+              e.state = 'move';
+              e.stateTimer = 1.0;
+            }
+          }
+        } else if (e.policy === 'ranged_kiter') {
+          if (e.state === 'idle' || e.state === 'move') {
+            const ideal = 155;
+            const moveDir = dist < ideal - 25 ? -1 : dist > ideal + 35 ? 1 : 0;
+            const strafeX = -ny * 0.55;
+            const strafeY = nx * 0.55;
+            e.vx += ((nx * moveDir + strafeX) * e.speed - e.vx) * Math.min(1, dt * 6);
+            e.vy += ((ny * moveDir + strafeY) * e.speed - e.vy) * Math.min(1, dt * 6);
+            if (e.hasToken && dist < 240 && e.stateTimer <= 0) {
+              e.state = 'windup';
+              e.stateTimer = 0.55;
+              e.dirX = nx;
+              e.dirY = ny;
+            }
+          } else if (e.state === 'windup') {
+            e.vx *= Math.pow(0.03, dt);
+            e.vy *= Math.pow(0.03, dt);
+            if (e.stateTimer <= 0) {
+              this.projectiles.push({
+                id: this.nextEntityId++,
+                x: e.x + e.dirX * 12,
+                y: e.y + e.dirY * 12,
+                vx: e.dirX * 185,
+                vy: e.dirY * 185,
+                radius: 5,
+                damage: e.damage,
+                color: e.kind === 'crystal_wraith' ? '#c084fc' : '#22d3ee',
+                life: 2.2,
+                fromPlayer: false,
+              });
+              e.state = 'recover';
+              e.stateTimer = 1.25;
+            }
+          } else if (e.state === 'recover') {
+            e.vx *= Math.pow(0.06, dt);
+            e.vy *= Math.pow(0.06, dt);
+            if (e.stateTimer <= 0) {
+              e.state = 'move';
+              e.stateTimer = 0.8;
+            }
+          }
+        }
+        }
+      }
+
+      // Elemental DoT & Chill status ticks
+      if (e.chillTimer && e.chillTimer > 0) {
+        e.chillTimer = Math.max(0, e.chillTimer - dt);
+      }
+      const hasBurn = Boolean(e.burnTimer && e.burnTimer > 0);
+      const hasPoison = Boolean(e.poisonTimer && e.poisonTimer > 0);
+      if (hasBurn) e.burnTimer = Math.max(0, (e.burnTimer ?? 0) - dt);
+      if (hasPoison) e.poisonTimer = Math.max(0, (e.poisonTimer ?? 0) - dt);
+
+      if (hasBurn || hasPoison) {
+        e.dotTickAccum = (e.dotTickAccum ?? 0) + dt;
+        if (e.dotTickAccum >= 0.5) {
+          e.dotTickAccum -= 0.5;
+          const burnTick = hasBurn ? Math.max(1, Math.round((e.burnDps ?? 2) * 0.5)) : 0;
+          const poisonTick = hasPoison ? Math.max(1, Math.round((e.poisonDps ?? 2) * 0.5)) : 0;
+          const dotTotal = burnTick + poisonTick;
+          if (dotTotal > 0) {
+            e.hp -= dotTotal;
+            e.hitFlashTimer = 0.04;
+            const dotColor = burnTick >= poisonTick ? '#fb923c' : '#4ade80';
+            this.spawnFloatingText(e.x, e.y - 14, `-${dotTotal}`, dotColor);
+            this.spawnBurst(e.x, e.y, 4, dotColor, '#fef08a');
+            if (e.hp <= 0) {
+              e.state = 'ko';
+              e.koTimer = 0.3;
+              e.hasToken = false;
+              this.stats.monstersDefeated += 1;
+              this.dropMonsterLoot(e);
+              this.hudDirty = true;
+              continue;
+            }
+          }
+        }
+      }
+
+      // Move enemy with cave wall collision (frozen = immobilized; chilled = slowed)
+      if (!isFrozen) {
+        const moveMult = e.chillTimer && e.chillTimer > 0 ? 0.58 : 1;
+        this.moveEnemyWithCollisions(e, e.vx * dt * moveMult, e.vy * dt * moveMult);
+      }
+
+      // Contact damage check
+      if (dist < e.radius + this.pRadius - 2) {
+        this.damagePlayer(e.damage, nx, ny);
+      }
+    }
+  }
+
+  private updateHazards(dt: number): void {
+    for (let i = this.hazards.length - 1; i >= 0; i--) {
+      const h = this.hazards[i];
+      h.life -= dt;
+      if (h.life <= 0) {
+        this.hazards.splice(i, 1);
+        continue;
+      }
+
+      // Subtle ambient particles inside evolved hazards
+      if (Math.random() < dt * 7) {
+        const ang = Math.random() * Math.PI * 2;
+        const r = Math.random() * h.radius * (h.kind === 'thunder_cloud' ? 0.22 : 0.8);
+        const px = h.x + Math.cos(ang) * r;
+        const py = h.y + Math.sin(ang) * r;
+        if (h.kind === 'lava') {
+          this.spawnBurst(px, py, 1, '#f97316', '#facc15');
+        } else if (h.kind === 'toxic_cloud') {
+          this.spawnBurst(px, py, 1, '#22c55e', '#bef264');
+        } else if (h.kind === 'ice_pillar') {
+          this.spawnBurst(px, py - 8, 1, '#7dd3fc', '#ffffff');
+        } else if (h.kind === 'thunder_cloud') {
+          this.spawnBurst(px, h.y - 26 + Math.sin(ang) * 6, 1, '#facc15', '#ffffff');
+        }
+      }
+
+      if (h.dps <= 0) continue;
+      h.tickAccum += dt;
+
+      if (h.kind === 'thunder_cloud') {
+        if (h.tickAccum >= 0.55) {
+          h.tickAccum -= 0.55;
+          const targets = this.enemies
+            .filter(
+              (e) =>
+                e.state !== 'ko' &&
+                e.hp > 0 &&
+                Math.hypot(e.x - h.x, e.y - h.y) <= h.radius + e.radius * 0.5,
+            )
+            .sort(
+              (a, b) =>
+                Math.hypot(a.x - h.x, a.y - h.y) - Math.hypot(b.x - h.x, b.y - h.y),
+            )
+            .slice(0, 2);
+
+          if (targets.length > 0) {
+            const boltDmg = Math.max(12, Math.round(h.dps * 0.65));
+            for (const target of targets) {
+              target.hp -= boltDmg;
+              target.hitFlashTimer = 0.08;
+              this.lightningArcs.push({
+                x1: h.x + (Math.random() - 0.5) * 16,
+                y1: h.y - 24,
+                x2: target.x,
+                y2: target.y,
+                life: 0.24,
+                maxLife: 0.24,
+              });
+              this.spawnBurst(target.x, target.y, 7, '#facc15', '#ffffff');
+              this.spawnFloatingText(target.x, target.y - 16, `Bolt ${boltDmg}`, '#fef08a');
+              if (target.hp <= 0) {
+                target.state = 'ko';
+                target.koTimer = 0.3;
+                target.hasToken = false;
+                this.stats.monstersDefeated += 1;
+                this.dropMonsterLoot(target);
+                this.hudDirty = true;
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      if (h.tickAccum >= 0.45) {
+        h.tickAccum -= 0.45;
+        const tickDmg = Math.max(2, Math.round(h.dps * 0.45));
+        for (const e of this.enemies) {
+          if (e.state === 'ko' || e.hp <= 0) continue;
+          if (Math.hypot(e.x - h.x, e.y - h.y) <= h.radius + e.radius * 0.6) {
+            e.hp -= tickDmg;
+            e.hitFlashTimer = 0.04;
+            if (h.kind === 'lava') {
+              e.burnTimer = Math.max(e.burnTimer ?? 0, 1.5);
+              e.burnDps = Math.max(e.burnDps ?? 0, Math.round(h.dps * 0.45));
+              this.spawnFloatingText(e.x, e.y - 12, `-${tickDmg}`, '#fb923c');
+            } else if (h.kind === 'toxic_cloud') {
+              e.poisonTimer = Math.max(e.poisonTimer ?? 0, 2.5);
+              e.poisonDps = Math.max(e.poisonDps ?? 0, Math.round(h.dps * 0.45));
+              this.spawnFloatingText(e.x, e.y - 12, `-${tickDmg}`, '#4ade80');
+            }
+            if (e.hp <= 0) {
+              e.state = 'ko';
+              e.koTimer = 0.3;
+              e.hasToken = false;
+              this.stats.monstersDefeated += 1;
+              this.dropMonsterLoot(e);
+              this.hudDirty = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private updateProjectiles(dt: number): void {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const pr = this.projectiles[i];
+      pr.life -= dt;
+      pr.x += pr.vx * dt;
+      pr.y += pr.vy * dt;
+
+      if (pr.life <= 0 || this.isPointBlocked(pr.x, pr.y)) {
+        this.spawnBurst(pr.x, pr.y, 6, pr.color, '#ffffff');
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      if (!pr.fromPlayer) {
+        const dx = this.px - pr.x;
+        const dy = this.py - pr.y;
+        if (Math.hypot(dx, dy) < this.pRadius + pr.radius) {
+          this.damagePlayer(pr.damage, pr.vx, pr.vy);
+          this.spawnBurst(pr.x, pr.y, 8, pr.color, '#ffffff');
+          this.projectiles.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  private damagePlayer(amount: number, dirX: number, dirY: number): void {
+    if (this.invulnTimer > 0 || this.phase !== 'playing') return;
+    this.hp = Math.max(0, this.hp - amount);
+    this.invulnTimer = 0.68;
+    this.hurtFlashTimer = 0.16;
+    const len = Math.hypot(dirX, dirY) || 1;
+    this.pvx += (dirX / len) * 165;
+    this.pvy += (dirY / len) * 165;
+
+    sound.playPlayerHurt();
+    this.addTrauma(0.45);
+    this.hitstopTimer = 0.04;
+    this.spawnFloatingText(this.px, this.py - 18, `-${amount}`, '#f87171');
+    this.spawnBurst(this.px, this.py, 10, '#ef4444', '#fca5a5');
+    this.hudDirty = true;
+
+    if (this.hp <= 0) {
+      // Cave defeat: drop partial unbanked satchel ores, essences & gems, bank remainder, transition to gameover
+      const { keptSatchel, lostCount } = applyCaveDefeat(this.satchel);
+      const { nextStash } = bankSatchelToStash(this.stash, keptSatchel);
+      const treasure = applyCaveTreasureDefeat(this.satchelEssences, this.satchelGems);
+      this.stash = nextStash;
+      this.satchel = EMPTY_INVENTORY();
+      this.essences += treasure.keptEssences;
+      this.gems = [...this.gems, ...treasure.keptGems];
+      this.satchelEssences = 0;
+      this.satchelGems = [];
+      this.lastDeathLostOres = lostCount;
+      this.phase = 'gameover';
+      this.keysHeld.clear();
+      this.mouseDown = false;
+      this.saveToStorage();
+      this.syncBodyState();
+      this.pushHud(true);
+    }
+  }
+
+  private isTileBlocked(tx: number, ty: number): boolean {
+    if (this.zone === 'surface') {
+      if (tx < 0 || ty < 0 || tx >= SURFACE_WIDTH || ty >= SURFACE_HEIGHT) return true;
+      const t = this.surfaceTiles[ty * SURFACE_WIDTH + tx];
+      if (t === 3 || t === 4 || t === 5) return true;
+      if (tx === ANVIL_TILE.x && ty === ANVIL_TILE.y) return true;
+      if (tx === FURNACE_TILE.x && ty === FURNACE_TILE.y) return true;
+      if (tx === SIGNPOST_TILE.x && ty === SIGNPOST_TILE.y) return true;
+      return false;
+    }
+    if (!this.caveGrid) return true;
+    if (tx < 0 || ty < 0 || tx >= this.caveGrid.width || ty >= this.caveGrid.height) return true;
+    return this.caveGrid.tiles[ty * this.caveGrid.width + tx] === 1;
+  }
+
+  private isPointBlocked(x: number, y: number): boolean {
+    return this.isTileBlocked(Math.floor(x / TILE_SIZE), Math.floor(y / TILE_SIZE));
+  }
+
+  private moveCircleWithCollisions(dx: number, dy: number): void {
+    const r = this.pRadius;
+    const tryMove = (nx: number, ny: number): boolean => {
+      const minTx = Math.floor((nx - r) / TILE_SIZE);
+      const maxTx = Math.floor((nx + r) / TILE_SIZE);
+      const minTy = Math.floor((ny - r) / TILE_SIZE);
+      const maxTy = Math.floor((ny + r) / TILE_SIZE);
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        for (let tx = minTx; tx <= maxTx; tx++) {
+          if (this.isTileBlocked(tx, ty)) return false;
+        }
+      }
+      if (this.zone === 'cave') {
+        for (const ore of this.ores) {
+          if (Math.hypot(nx - ore.x, ny - ore.y) < r + 11) return false;
+        }
+      }
+      return true;
+    };
+
+    if (tryMove(this.px + dx, this.py)) {
+      this.px += dx;
+    }
+    if (tryMove(this.px, this.py + dy)) {
+      this.py += dy;
+    }
+  }
+
+  private moveEnemyWithCollisions(e: Enemy, dx: number, dy: number): void {
+    const r = e.radius * 0.8;
+    const tryMove = (nx: number, ny: number): boolean => {
+      const minTx = Math.floor((nx - r) / TILE_SIZE);
+      const maxTx = Math.floor((nx + r) / TILE_SIZE);
+      const minTy = Math.floor((ny - r) / TILE_SIZE);
+      const maxTy = Math.floor((ny + r) / TILE_SIZE);
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        for (let tx = minTx; tx <= maxTx; tx++) {
+          if (this.isTileBlocked(tx, ty)) return false;
+        }
+      }
+      return true;
+    };
+
+    if (tryMove(e.x + dx, e.y)) {
+      e.x += dx;
+    } else {
+      e.vx *= -0.4;
+    }
+    if (tryMove(e.x, e.y + dy)) {
+      e.y += dy;
+    } else {
+      e.vy *= -0.4;
+    }
+  }
+
+  // Pooled particle & floating text helpers
+  private spawnBurst(x: number, y: number, count: number, colorA: string, colorB: string): void {
+    for (let i = 0; i < count; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 28 + Math.random() * 110;
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = Math.sin(ang) * spd - 20;
+      p.size = 2 + Math.floor(Math.random() * 2);
+      p.color = i % 2 === 0 ? colorA : colorB;
+      p.maxLife = 0.25 + Math.random() * 0.28;
+      p.life = p.maxLife;
+      p.gravity = 190;
+    }
+  }
+
+  private spawnEmber(x: number, y: number): void {
+    const p = this.particles[this.particleCursor];
+    this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.vx = (Math.random() - 0.5) * 14;
+    p.vy = -22 - Math.random() * 22;
+    p.size = 2;
+    p.color = Math.random() < 0.5 ? '#f97316' : '#fde047';
+    p.maxLife = 0.65 + Math.random() * 0.45;
+    p.life = p.maxLife;
+    p.gravity = -12;
+  }
+
+  private spawnFirefly(x: number, y: number): void {
+    const p = this.particles[this.particleCursor];
+    this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.vx = (Math.random() - 0.5) * 16;
+    p.vy = -8 + (Math.random() - 0.5) * 12;
+    p.size = 2;
+    p.color = '#bef264';
+    p.maxLife = 1.2 + Math.random() * 0.9;
+    p.life = p.maxLife;
+    p.gravity = 0;
+  }
+
+  private spawnFloatingText(x: number, y: number, text: string, color: string): void {
+    const ft = this.floatTexts[this.floatCursor];
+    this.floatCursor = (this.floatCursor + 1) % FLOAT_TEXT_POOL_SIZE;
+    ft.active = true;
+    ft.x = x;
+    ft.y = y;
+    ft.vy = -28;
+    ft.text = text;
+    ft.color = color;
+    ft.maxLife = 0.85;
+    ft.life = ft.maxLife;
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += p.gravity * dt;
+    }
+  }
+
+  private updateFloatingTexts(dt: number): void {
+    for (let i = 0; i < FLOAT_TEXT_POOL_SIZE; i++) {
+      const ft = this.floatTexts[i];
+      if (!ft.active) continue;
+      ft.life -= dt;
+      if (ft.life <= 0) {
+        ft.active = false;
+        continue;
+      }
+      ft.y += ft.vy * dt;
+    }
+  }
+
+  private addTrauma(amount: number): void {
+    if (!this.settings.screenShake) {
+      this.trauma = 0;
+      return;
+    }
+    this.trauma = Math.min(1, this.trauma + amount);
+  }
+
+  private showToast(text: string): void {
+    this.toastText = text;
+    this.toastTimer = 2.6;
+    this.hudDirty = true;
+  }
+
+  private normalizeAngle(a: number): number {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  }
+
+  // Rendering
+  private render(): void {
+    const ctx = this.ctx;
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#0e0c12';
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
+
+    const shake = this.trauma * this.trauma * 7;
+    const sx = (Math.random() * 2 - 1) * shake;
+    const sy = (Math.random() * 2 - 1) * shake;
+
+    ctx.save();
+    const offsetX = Math.round(this.viewW / 2 - (this.camX + sx) * this.zoom);
+    const offsetY = Math.round(this.viewH / 2 - (this.camY + sy) * this.zoom);
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(this.zoom, this.zoom);
+
+    if (this.zone === 'surface') {
+      this.renderSurface(ctx);
+    } else {
+      this.renderCave(ctx);
+    }
+
+    // Draw player (unless hidden? Keep player idling on title screen in the smithy!)
+    this.renderPlayer(ctx);
+
+    // Draw particles
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+      ctx.fillStyle = p.color;
+      ctx.fillRect(Math.round(p.x - p.size / 2), Math.round(p.y - p.size / 2), p.size, p.size);
+    }
+    ctx.globalAlpha = 1;
+
+    // Draw floating combat/loot numbers
+    ctx.font = 'bold 8px Silkscreen, monospace';
+    ctx.textAlign = 'center';
+    for (let i = 0; i < FLOAT_TEXT_POOL_SIZE; i++) {
+      const ft = this.floatTexts[i];
+      if (!ft.active) continue;
+      ctx.globalAlpha = Math.max(0, Math.min(1, (ft.life / ft.maxLife) * 1.4));
+      ctx.fillStyle = '#120d10';
+      ctx.fillText(ft.text, Math.round(ft.x) + 1, Math.round(ft.y) + 1);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, Math.round(ft.x), Math.round(ft.y));
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.restore();
+
+    // Lighting overlay for cave atmosphere
+    if (this.zone === 'cave') {
+      this.renderCaveLighting(ctx, offsetX, offsetY);
+    }
+
+    // Subtle critical HP red peripheral vignette
+    if (this.phase === 'playing' && this.hp > 0 && this.hp <= this.maxHp * 0.3) {
+      const pulse = 0.14 + Math.sin(this.elapsed * 6) * 0.06;
+      const grad = ctx.createRadialGradient(
+        this.viewW / 2,
+        this.viewH / 2,
+        this.viewH * 0.28,
+        this.viewW / 2,
+        this.viewH / 2,
+        this.viewW * 0.65,
+      );
+      grad.addColorStop(0, 'rgba(185,28,28,0)');
+      grad.addColorStop(1, `rgba(185,28,28,${pulse.toFixed(3)})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
+  }
+
+  private rebuildMapCache(): void {
+    this.mapCacheDirty = false;
+    if (this.zone === 'surface') {
+      this.mapCacheCanvas.width = SURFACE_WIDTH * TILE_SIZE;
+      this.mapCacheCanvas.height = SURFACE_HEIGHT * TILE_SIZE;
+      const mctx = this.mapCacheCtx;
+      mctx.imageSmoothingEnabled = false;
+
+      // Ground tiles
+      for (let y = 0; y < SURFACE_HEIGHT; y++) {
+        for (let x = 0; x < SURFACE_WIDTH; x++) {
+          const t = this.surfaceTiles[y * SURFACE_WIDTH + x];
+          const px = x * TILE_SIZE;
+          const py = y * TILE_SIZE;
+          const checker = (x + y) % 2 === 0;
+
+          if (t === 0) {
+            mctx.fillStyle = checker ? '#2f5e3b' : '#2b5636';
+            mctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+            if ((x * 7 + y * 13) % 7 === 0) {
+              mctx.fillStyle = '#3d774b';
+              mctx.fillRect(px + 6, py + 10, 4, 2);
+              mctx.fillRect(px + 20, py + 22, 4, 2);
+            }
+          } else if (t === 1) {
+            mctx.fillStyle = checker ? '#4e484c' : '#454044';
+            mctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+            mctx.fillStyle = '#332f33';
+            mctx.fillRect(px, py + TILE_SIZE - 2, TILE_SIZE, 2);
+            mctx.fillRect(px + TILE_SIZE - 2, py, 2, TILE_SIZE);
+            mctx.fillStyle = '#5f595e';
+            mctx.fillRect(px + 4, py + 4, 8, 6);
+          } else if (t === 2) {
+            mctx.fillStyle = checker ? '#75563c' : '#6b4d35';
+            mctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+            mctx.fillStyle = '#8b684a';
+            mctx.fillRect(px + 7, py + 8, 6, 4);
+            mctx.fillRect(px + 18, py + 19, 6, 4);
+          } else if (t === 3) {
+            mctx.fillStyle = '#1e3928';
+            mctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+            mctx.fillStyle = '#284c35';
+            mctx.fillRect(px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+          } else if (t === 4) {
+            mctx.fillStyle = '#3b2c25';
+            mctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+          } else if (t === 5) {
+            mctx.fillStyle = '#3b2618';
+            mctx.fillRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+            mctx.fillStyle = '#523420';
+            mctx.fillRect(px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+            mctx.fillStyle = '#4ade80';
+            mctx.fillRect(px + 10, py + 10, 12, 10);
+            mctx.fillStyle = '#16a34a';
+            mctx.fillRect(px + 12, py + 12, 8, 6);
+          }
+        }
+      }
+
+      // Blacksmith's Cottage
+      const cx = 5 * TILE_SIZE;
+      const cy = 4 * TILE_SIZE;
+      const cw = 8 * TILE_SIZE;
+      const ch = 5 * TILE_SIZE;
+      mctx.fillStyle = '#5b3025';
+      mctx.fillRect(cx - 6, cy, cw + 12, 82);
+      mctx.fillStyle = '#733e2f';
+      for (let rx = cx; rx < cx + cw; rx += 16) {
+        mctx.fillRect(rx, cy + 10, 12, 62);
+      }
+      mctx.fillStyle = '#57534e';
+      mctx.fillRect(cx + 28, cy - 14, 24, 34);
+      mctx.fillStyle = '#c2a684';
+      mctx.fillRect(cx, cy + 82, cw, ch - 82);
+      mctx.fillStyle = '#4e3528';
+      mctx.fillRect(cx, cy + 82, cw, 6);
+      mctx.fillRect(cx, cy + 82, 8, ch - 82);
+      mctx.fillRect(cx + cw - 8, cy + 82, 8, ch - 82);
+      mctx.fillStyle = '#3e271d';
+      mctx.fillRect(cx + 108, cy + 104, 34, 56);
+      mctx.fillStyle = '#fbbf24';
+      mctx.fillRect(cx + 36, cy + 102, 32, 26);
+      mctx.fillStyle = '#4e3528';
+      mctx.fillRect(cx + 50, cy + 102, 4, 26);
+      mctx.fillRect(cx + 36, cy + 113, 32, 4);
+
+      // Flowers
+      for (const fl of this.surfaceFlowers) {
+        mctx.drawImage(getFlowerSprite(fl.v), fl.x * TILE_SIZE, fl.y * TILE_SIZE, 28, 28);
+      }
+
+      // Anvil & Hearth Bench
+      mctx.drawImage(
+        getAnvilSprite(),
+        ANVIL_TILE.x * TILE_SIZE,
+        ANVIL_TILE.y * TILE_SIZE,
+        TILE_SIZE,
+        TILE_SIZE,
+      );
+      mctx.fillStyle = '#6b4226';
+      mctx.fillRect(HEARTH_TILE.x * TILE_SIZE + 4, HEARTH_TILE.y * TILE_SIZE + 10, 24, 14);
+      mctx.fillStyle = '#4ade80';
+      mctx.fillRect(HEARTH_TILE.x * TILE_SIZE + 13, HEARTH_TILE.y * TILE_SIZE + 4, 6, 6);
+
+      // Secret Cave Entrance Archway
+      const cmx = CAVE_MOUTH_TILE.x * TILE_SIZE;
+      const cmy = CAVE_MOUTH_TILE.y * TILE_SIZE;
+      mctx.fillStyle = '#3f3f46';
+      mctx.fillRect(cmx - 12, cmy - 20, 56, 52);
+      mctx.fillStyle = '#52525b';
+      mctx.fillRect(cmx - 8, cmy - 16, 48, 44);
+      mctx.fillStyle = '#365314';
+      mctx.fillRect(cmx - 12, cmy - 20, 56, 8);
+      mctx.fillRect(cmx - 8, cmy - 12, 8, 12);
+      mctx.fillRect(cmx + 32, cmy - 12, 10, 14);
+      mctx.fillStyle = '#09070d';
+      mctx.fillRect(cmx + 2, cmy - 2, 28, 34);
+      mctx.fillStyle = '#fbbf24';
+      mctx.fillRect(cmx - 10, cmy + 6, 6, 8);
+
+      // Garden Apple Trees
+      for (const tr of this.surfaceTrees) {
+        const tx = tr.x * TILE_SIZE;
+        const ty = tr.y * TILE_SIZE;
+        mctx.fillStyle = '#5c3a21';
+        mctx.fillRect(tx + 12, ty + 16, 8, 16);
+        mctx.fillStyle = '#166534';
+        mctx.fillRect(tx + 2, ty - 4, 28, 22);
+        mctx.fillStyle = '#22c55e';
+        mctx.fillRect(tx + 6, ty - 8, 20, 14);
+        mctx.fillStyle = '#ef4444';
+        mctx.fillRect(tx + 10, ty + 2, 4, 4);
+        mctx.fillRect(tx + 20, ty + 6, 4, 4);
+      }
+
+      // Labels
+      mctx.font = 'bold 7px Silkscreen, monospace';
+      mctx.textAlign = 'center';
+      mctx.fillStyle = '#fdba74';
+      mctx.fillText('FURNACE', FURNACE_TILE.x * TILE_SIZE + 16, FURNACE_TILE.y * TILE_SIZE - 2);
+      mctx.fillStyle = '#fef3c7';
+      mctx.fillText('ANVIL', ANVIL_TILE.x * TILE_SIZE + 16, ANVIL_TILE.y * TILE_SIZE - 2);
+      mctx.fillStyle = '#bae6fd';
+      mctx.fillText('SECRET CAVE', CAVE_MOUTH_TILE.x * TILE_SIZE + 16, CAVE_MOUTH_TILE.y * TILE_SIZE - 24);
+    } else if (this.caveGrid) {
+      const { width, height, tiles } = this.caveGrid;
+      this.mapCacheCanvas.width = width * TILE_SIZE;
+      this.mapCacheCanvas.height = height * TILE_SIZE;
+      const mctx = this.mapCacheCtx;
+      mctx.imageSmoothingEnabled = false;
+      const biome = getBiomeForDepth(this.depth);
+
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const t = tiles[y * width + x];
+          const px = x * TILE_SIZE;
+          const py = y * TILE_SIZE;
+          const checker = (x + y) % 2 === 0;
+
+          if (t === 1) {
+            mctx.fillStyle = biome.wallTop;
+            mctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+            if ((x * 13 + y * 7) % 5 === 0) {
+              mctx.fillStyle = biome.wallSide;
+              mctx.fillRect(px + 6, py + 6, 5, 4);
+              mctx.fillRect(px + 18, py + 18, 4, 3);
+            }
+            if (y + 1 < height && tiles[(y + 1) * width + x] !== 1) {
+              mctx.fillStyle = biome.wallSide;
+              mctx.fillRect(px, py + TILE_SIZE - 10, TILE_SIZE, 10);
+            }
+          } else {
+            mctx.fillStyle = checker ? biome.floorPrimary : biome.floorSecondary;
+            mctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+            if ((x * 11 + y * 5) % 17 === 0) {
+              mctx.fillStyle = biome.wallSide;
+              mctx.fillRect(px + 12, py + 14, 4, 3);
+            }
+            if (t === 2) {
+              mctx.drawImage(getExitLadderSprite(), px, py, TILE_SIZE, TILE_SIZE);
+            } else if (t === 3) {
+              mctx.drawImage(getStairsDownSprite(), px, py, TILE_SIZE, TILE_SIZE);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private renderSurface(ctx: CanvasRenderingContext2D): void {
+    if (this.mapCacheDirty) {
+      this.rebuildMapCache();
+    }
+    ctx.drawImage(this.mapCacheCanvas, 0, 0);
+
+    // Animated Forge Furnace & Depth Signpost
+    const furnaceFrame: 0 | 1 = Math.floor(this.elapsed * 6) % 2 === 0 ? 0 : 1;
+    ctx.drawImage(
+      getFurnaceSprite(furnaceFrame),
+      FURNACE_TILE.x * TILE_SIZE,
+      FURNACE_TILE.y * TILE_SIZE,
+      TILE_SIZE,
+      TILE_SIZE,
+    );
+    ctx.fillStyle = 'rgba(249, 115, 22, 0.22)';
+    ctx.beginPath();
+    ctx.arc(
+      FURNACE_TILE.x * TILE_SIZE + 16,
+      FURNACE_TILE.y * TILE_SIZE + 18,
+      36 + Math.sin(this.elapsed * 8) * 3,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+
+    // Depth Signpost near Cave
+    ctx.fillStyle = '#5c3a21';
+    ctx.fillRect(SIGNPOST_TILE.x * TILE_SIZE + 13, SIGNPOST_TILE.y * TILE_SIZE + 12, 6, 18);
+    ctx.fillStyle = '#92613a';
+    ctx.fillRect(SIGNPOST_TILE.x * TILE_SIZE + 4, SIGNPOST_TILE.y * TILE_SIZE + 4, 24, 12);
+    ctx.fillStyle = '#fef3c7';
+    ctx.font = 'bold 7px Silkscreen, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`D${this.entryDepth}`, SIGNPOST_TILE.x * TILE_SIZE + 16, SIGNPOST_TILE.y * TILE_SIZE + 13);
+  }
+
+  private renderCave(ctx: CanvasRenderingContext2D): void {
+    if (!this.caveGrid) return;
+    if (this.mapCacheDirty) {
+      this.rebuildMapCache();
+    }
+    ctx.drawImage(this.mapCacheCanvas, 0, 0);
+
+    // Uniform Mystery Ore Rocks (look identical until broken open)
+    for (const ore of this.ores) {
+      const shakeX = ore.shakeTimer > 0 ? (Math.random() - 0.5) * 4 : 0;
+      const ox = Math.round(ore.x - TILE_SIZE / 2 + shakeX);
+      const oy = Math.round(ore.y - TILE_SIZE / 2);
+      ctx.drawImage(getMysteryOreRockSprite(), ox, oy, TILE_SIZE, TILE_SIZE);
+
+      if (ore.hitFlashTimer > 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        ctx.fillRect(ox + 4, oy + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+      }
+
+      // Show neutral stone damage bar when damaged
+      if (ore.hp < ore.maxHp) {
+        const ratio = Math.max(0, ore.hp / ore.maxHp);
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(ox + 4, oy - 4, 24, 4);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(ox + 5, oy - 3, Math.round(22 * ratio), 2);
+      }
+    }
+
+    // Pickups (Ores, Essences, Lv.1 Gems)
+    for (const p of this.pickups) {
+      const bob = Math.sin(this.elapsed * 5 + p.id) * 2;
+      const py = Math.round(p.y - p.z + bob);
+      const px = Math.round(p.x);
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.fillRect(px - 5, Math.round(p.y + 4), 10, 3);
+
+      if (p.kind === 'essence') {
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.32)';
+        ctx.fillRect(px - 6, py - 6, 12, 12);
+        ctx.fillStyle = '#181024';
+        ctx.fillRect(px - 4, py - 4, 8, 8);
+        ctx.fillStyle = '#a855f7';
+        ctx.fillRect(px - 3, py - 3, 6, 6);
+        ctx.fillStyle = '#f0abfc';
+        ctx.fillRect(px - 2, py - 2, 2, 2);
+      } else if (p.kind === 'gem' && p.gemType) {
+        const def = GEMS[p.gemType];
+        ctx.fillStyle = '#120d10';
+        ctx.fillRect(px - 5, py - 6, 10, 12);
+        ctx.fillStyle = def.color;
+        ctx.fillRect(px - 4, py - 5, 8, 10);
+        ctx.fillStyle = def.highlight;
+        ctx.fillRect(px - 2, py - 4, 4, 4);
+      } else {
+        ctx.drawImage(getOrePickupSprite(p.oreId), px - 7, py - 7, 14, 12);
+      }
+    }
+
+    // Evolved Omega Ruby Lava pools beneath enemies' feet
+    for (const h of this.hazards) {
+      if (h.kind !== 'lava') continue;
+      const alpha = Math.min(1, h.life / 0.6);
+      const pulse = 0.92 + Math.sin(this.elapsed * 9 + h.id) * 0.08;
+      const rx = Math.round(h.x);
+      const ry = Math.round(h.y + 4);
+      const rad = Math.round(h.radius * pulse);
+      ctx.save();
+      ctx.globalAlpha = 0.88 * alpha;
+      ctx.fillStyle = '#7c2d12';
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, rad, Math.round(rad * 0.65), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ea580c';
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, Math.round(rad * 0.78), Math.round(rad * 0.5), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(rx - 7, ry - 2, 5, 3);
+      ctx.fillRect(rx + 4, ry + 1, 4, 2);
+      ctx.restore();
+    }
+
+    // Enemies
+    for (const e of this.enemies) {
+      const frame: 0 | 1 = Math.floor(this.elapsed * 5 + e.id) % 2 === 0 ? 0 : 1;
+      const sprite = getEnemySprite(e.kind, frame);
+      const size = e.kind === 'obsidian_golem' ? 36 : 28;
+
+      // Telegraph visuals before dangerous hits
+      if (e.state === 'windup') {
+        if (e.policy === 'charger') {
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.72)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(e.x, e.y);
+          ctx.lineTo(e.x + e.dirX * 110, e.y + e.dirY * 110);
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = 'rgba(250, 204, 21, 0.8)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(e.x, e.y, e.radius + 6, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      ctx.save();
+      ctx.translate(Math.round(e.x), Math.round(e.y));
+      if (e.state === 'ko') {
+        ctx.globalAlpha = Math.max(0, e.koTimer / 0.3);
+        ctx.rotate((1 - e.koTimer / 0.3) * 1.3 * e.facing);
+      }
+      ctx.scale(e.facing, 1);
+      ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
+      if (e.freezeTimer && e.freezeTimer > 0) {
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.55)';
+        ctx.fillRect(-size / 2 + 1, -size / 2 + 1, size - 2, size - 2);
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(-size / 2 + 1, -size / 2 + 1, size - 2, size - 2);
+      } else if (e.chillTimer && e.chillTimer > 0) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
+        ctx.fillRect(-size / 2 + 3, -size / 2 + 3, size - 6, size - 6);
+      }
+      if (e.hitFlashTimer > 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.fillRect(-size / 2 + 2, -size / 2 + 2, size - 4, size - 4);
+      }
+      ctx.restore();
+
+      // Status effect pips above enemy
+      if (e.state !== 'ko') {
+        let pipX = Math.round(e.x - 8);
+        const pipY = Math.round(e.y - size / 2 - 9);
+        if (e.burnTimer && e.burnTimer > 0) {
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(pipX, pipY, 4, 3);
+          pipX += 5;
+        }
+        if (e.freezeTimer && e.freezeTimer > 0) {
+          ctx.fillStyle = '#e0f2fe';
+          ctx.fillRect(pipX, pipY, 5, 4);
+          pipX += 6;
+        } else if (e.chillTimer && e.chillTimer > 0) {
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(pipX, pipY, 4, 3);
+          pipX += 5;
+        }
+        if (e.poisonTimer && e.poisonTimer > 0) {
+          ctx.fillStyle = '#22c55e';
+          ctx.fillRect(pipX, pipY, 4, 3);
+        }
+      }
+
+      // Enemy HP bar
+      if (e.state !== 'ko' && e.hp < e.maxHp) {
+        const w = 24;
+        const ratio = Math.max(0, e.hp / e.maxHp);
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(Math.round(e.x - w / 2), Math.round(e.y - size / 2 - 5), w, 4);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(Math.round(e.x - w / 2 + 1), Math.round(e.y - size / 2 - 4), Math.round((w - 2) * ratio), 2);
+      }
+    }
+
+    // Evolved Alpha Sapphire Ice Pillars, Delta Emerald Toxic Clouds & Gamma Topaz Thunder Clouds
+    for (const h of this.hazards) {
+      if (h.kind === 'lava') continue;
+      const alpha = Math.min(1, h.life / 0.55);
+      const hx = Math.round(h.x);
+      const hy = Math.round(h.y);
+      ctx.save();
+      if (h.kind === 'ice_pillar') {
+        ctx.globalAlpha = 0.9 * alpha;
+        ctx.fillStyle = '#0284c7';
+        ctx.fillRect(hx - 10, hy - 22, 20, 28);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(hx - 7, hy - 28, 14, 32);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillRect(hx - 4, hy - 32, 8, 34);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(hx - 2, hy - 29, 3, 20);
+      } else if (h.kind === 'toxic_cloud') {
+        const sway = Math.sin(this.elapsed * 4 + h.id) * 3;
+        ctx.globalAlpha = 0.42 * alpha;
+        ctx.fillStyle = '#15803d';
+        ctx.beginPath();
+        ctx.arc(hx, hy, h.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.arc(hx - 12 + sway, hy - 6, h.radius * 0.55, 0, Math.PI * 2);
+        ctx.arc(hx + 14 - sway, hy + 4, h.radius * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#bef264';
+        ctx.fillRect(hx - 6, hy - 8, 4, 4);
+        ctx.fillRect(hx + 8, hy + 2, 3, 3);
+      } else if (h.kind === 'thunder_cloud') {
+        const bob = Math.sin(this.elapsed * 5 + h.id) * 2;
+        const cy = Math.round(hy - 28 + bob);
+        // Subtle storm strike radius ring on floor
+        ctx.globalAlpha = 0.16 * alpha;
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(hx, hy, h.radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Dark storm cloud puff overhead
+        ctx.globalAlpha = 0.92 * alpha;
+        ctx.fillStyle = '#1e1b4b';
+        ctx.fillRect(hx - 20, cy - 8, 40, 14);
+        ctx.fillRect(hx - 14, cy - 14, 28, 8);
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(hx - 18, cy - 7, 36, 10);
+        ctx.fillRect(hx - 12, cy - 12, 24, 7);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(hx - 10, cy - 11, 16, 4);
+        // Electric lightning core inside cloud
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(hx - 5, cy - 3, 4, 4);
+        ctx.fillRect(hx + 2, cy - 5, 4, 4);
+        ctx.fillStyle = '#fef9c3';
+        ctx.fillRect(hx - 3, cy - 2, 2, 3);
+        ctx.fillRect(hx + 3, cy - 4, 2, 2);
+      }
+      ctx.restore();
+    }
+
+    // Chain Lightning Arcs from Topaz weapons
+    for (const arc of this.lightningArcs) {
+      const alpha = Math.max(0, Math.min(1, arc.life / arc.maxLife));
+      const midX = (arc.x1 + arc.x2) / 2 + (Math.random() - 0.5) * 14;
+      const midY = (arc.y1 + arc.y2) / 2 + (Math.random() - 0.5) * 14;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(arc.x1, arc.y1);
+      ctx.lineTo(midX, midY);
+      ctx.lineTo(arc.x2, arc.y2);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Projectiles
+    for (const pr of this.projectiles) {
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(Math.round(pr.x - pr.radius - 1), Math.round(pr.y - pr.radius - 1), pr.radius * 2 + 2, pr.radius * 2 + 2);
+      ctx.fillStyle = pr.color;
+      ctx.fillRect(Math.round(pr.x - pr.radius), Math.round(pr.y - pr.radius), pr.radius * 2, pr.radius * 2);
+    }
+  }
+
+  private renderPlayer(ctx: CanvasRenderingContext2D): void {
+    const walkFrame: 0 | 1 =
+      Math.hypot(this.pvx, this.pvy) > 15 ? (Math.floor(this.walkDist / 12) % 2 === 0 ? 0 : 1) : 0;
+    const sprite = getPlayerSprite(walkFrame, this.armor.color, this.armor.accentColor);
+
+    ctx.save();
+    ctx.translate(Math.round(this.px), Math.round(this.py));
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.fillRect(-9, 10, 18, 4);
+
+    // Invulnerability blink
+    if (this.invulnTimer > 0 && Math.floor(this.elapsed * 20) % 2 === 0 && this.hurtFlashTimer <= 0) {
+      ctx.globalAlpha = 0.55;
+    }
+
+    ctx.save();
+    ctx.scale(this.pFacing, 1);
+    ctx.drawImage(sprite, -14, -14, 28, 28);
+    if (this.hurtFlashTimer > 0) {
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.55)';
+      ctx.fillRect(-10, -10, 20, 22);
+    }
+    ctx.restore();
+
+    // Render held tool + swing arc
+    this.renderPlayerTool(ctx);
+
+    ctx.restore();
+  }
+
+  private renderPlayerTool(ctx: CanvasRenderingContext2D): void {
+    const isPick = (this.swingTimer > 0 ? this.swingTool : this.activeTool) === 'pickaxe';
+    const tierDef = isPick ? this.pickaxe : this.weapon;
+    const infused = !isPick ? this.weapon.infusedGem : undefined;
+    const gemDef = infused ? GEMS[infused.type] : null;
+    const gemColor = gemDef ? (infused?.evolved ? gemDef.evolvedColor : gemDef.color) : null;
+    const gemHighlight = gemDef ? (infused?.evolved ? gemDef.evolvedHighlight : gemDef.highlight) : null;
+
+    let angle = this.pFacing > 0 ? -0.35 : Math.PI + 0.35;
+    if (this.swingTimer > 0) {
+      const t = 1 - this.swingTimer / this.swingDuration;
+      const sweep = (t - 0.45) * 2.1;
+      angle = this.swingAngle + sweep;
+
+      // Translucent pixel slash arc during active swing
+      if (t > 0.15 && t < 0.78) {
+        ctx.strokeStyle = gemColor ?? tierDef.accentColor;
+        ctx.lineWidth = isPick ? 2 : infused?.evolved ? 4 : 3;
+        ctx.globalAlpha = 0.78;
+        ctx.beginPath();
+        ctx.arc(0, 0, isPick ? 26 : 30, this.swingAngle - 0.7, this.swingAngle + 0.7);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    ctx.save();
+    ctx.rotate(angle);
+    // Wooden handle
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(6, -1.5, 14, 3);
+    if (isPick) {
+      // Pickaxe curved pixel head
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(16, -9, 5, 18);
+      ctx.fillStyle = tierDef.color;
+      ctx.fillRect(17, -8, 3, 16);
+      ctx.fillStyle = tierDef.accentColor;
+      ctx.fillRect(18, -8, 2, 4);
+      ctx.fillRect(18, 4, 2, 4);
+    } else {
+      // Sword/Warblade
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(13, -5, 3, 10);
+      ctx.fillStyle = tierDef.color;
+      ctx.fillRect(15, -2.5, 16, 5);
+      ctx.fillStyle = gemHighlight ?? tierDef.accentColor;
+      ctx.fillRect(16, -1, 14, 2);
+      if (gemColor) {
+        if (infused?.evolved) {
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(12, -3, 5, 6);
+        }
+        ctx.fillStyle = gemColor;
+        ctx.fillRect(13, -2, 3, 4);
+      }
+    }
+    ctx.restore();
+  }
+
+  private renderCaveLighting(
+    ctx: CanvasRenderingContext2D,
+    offsetX: number,
+    offsetY: number,
+  ): void {
+    const biome = getBiomeForDepth(this.depth);
+    const lctx = this.lightCtx;
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.clearRect(0, 0, this.viewW, this.viewH);
+    lctx.fillStyle = `rgba(8, 7, 14, ${biome.ambientDarkness})`;
+    lctx.fillRect(0, 0, this.viewW, this.viewH);
+
+    // Cut out player lantern & ore/stairs lights
+    lctx.globalCompositeOperation = 'destination-out';
+    const lightWorldR = (this.armor.lightRadius || 155) + Math.sin(this.elapsed * 7) * 3;
+    const pScreenX = this.px * this.zoom + offsetX;
+    const pScreenY = this.py * this.zoom + offsetY;
+    const pScreenR = lightWorldR * this.zoom;
+
+    const grad = lctx.createRadialGradient(pScreenX, pScreenY, pScreenR * 0.18, pScreenX, pScreenY, pScreenR);
+    grad.addColorStop(0, 'rgba(0,0,0,1)');
+    grad.addColorStop(0.6, 'rgba(0,0,0,0.65)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    lctx.fillStyle = grad;
+    lctx.beginPath();
+    lctx.arc(pScreenX, pScreenY, pScreenR, 0, Math.PI * 2);
+    lctx.fill();
+
+    // Subtle light around exit ladder & stairs down
+    if (this.caveGrid) {
+      const spots = [
+        { x: this.caveGrid.spawnX * TILE_SIZE + 16, y: (this.caveGrid.spawnY - 1) * TILE_SIZE + 16, r: 70 },
+        { x: this.caveGrid.ladderDownX * TILE_SIZE + 16, y: this.caveGrid.ladderDownY * TILE_SIZE + 16, r: 75 },
+      ];
+      for (const s of spots) {
+        const sx = s.x * this.zoom + offsetX;
+        const sy = s.y * this.zoom + offsetY;
+        const sr = s.r * this.zoom;
+        const sg = lctx.createRadialGradient(sx, sy, 4, sx, sy, sr);
+        sg.addColorStop(0, 'rgba(0,0,0,0.85)');
+        sg.addColorStop(1, 'rgba(0,0,0,0)');
+        lctx.fillStyle = sg;
+        lctx.beginPath();
+        lctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        lctx.fill();
+      }
+    }
+
+    ctx.drawImage(this.lightCanvas, 0, 0);
+
+    // Subtle warm lantern tint around the blacksmith
+    const warmGrad = ctx.createRadialGradient(pScreenX, pScreenY, 8, pScreenX, pScreenY, pScreenR * 0.65);
+    warmGrad.addColorStop(0, 'rgba(251, 191, 36, 0.14)');
+    warmGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = warmGrad;
+    ctx.beginPath();
+    ctx.arc(pScreenX, pScreenY, pScreenR * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private syncBodyState(): void {
+    document.body.dataset.state = this.phase;
+  }
+
+  private pushHud(force: boolean): void {
+    if (!force && !this.hudDirty && this.elapsed - this.lastHudPush < 0.12) return;
+    this.hudDirty = false;
+    this.lastHudPush = this.elapsed;
+
+    const biome = getBiomeForDepth(this.depth);
+    this.onHudUpdate({
+      phase: this.phase,
+      zone: this.zone,
+      depth: this.depth,
+      biomeName: this.zone === 'surface' ? 'Garden Smithy' : biome.name,
+      hp: Math.round(this.hp),
+      maxHp: Math.round(this.maxHp),
+      activeTool: this.activeTool,
+      weapon: { ...this.weapon },
+      pickaxe: { ...this.pickaxe },
+      armor: { ...this.armor },
+      stash: { ...this.stash },
+      satchel: { ...this.satchel },
+      alloys: [...this.alloys],
+      essences: this.essences,
+      satchelEssences: this.satchelEssences,
+      gems: [...this.gems],
+      satchelGems: [...this.satchelGems],
+      forgeOpen: this.forgeOpen,
+      furnaceOpen: this.furnaceOpen,
+      gemModalOpen: this.gemModalOpen,
+      settingsOpen: this.settingsOpen,
+      settings: { ...this.settings },
+      muted: sound.muted,
+      prompt: this.getCurrentPrompt(),
+      toastText: this.toastText,
+      lastDeathLostOres: this.lastDeathLostOres,
+      stats: { ...this.stats },
+    });
+  }
+
+  private saveSettings(): void {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  private loadSettings(): void {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<GameSettings>;
+      this.settings = {
+        screenShake: parsed.screenShake ?? true,
+        soundEnabled: parsed.soundEnabled ?? true,
+        autoGodHit: parsed.autoGodHit ?? false,
+      };
+      sound.muted = !this.settings.soundEnabled;
+    } catch {
+      // ignore corrupt settings
+    }
+  }
+
+  private saveToStorage(): void {
+    try {
+      const payload: SaveData = {
+        stash: this.stash,
+        alloys: this.alloys,
+        essences: this.essences,
+        gems: this.gems,
+        weapon: this.weapon,
+        pickaxe: this.pickaxe,
+        armor: this.armor,
+        stats: this.stats,
+        entryDepth: this.entryDepth,
+      };
+      localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  private loadFromStorage(): void {
+    this.loadSettings();
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<SaveData>;
+      if (parsed.stash) {
+        const clean = EMPTY_INVENTORY();
+        for (const id of ORE_ORDER) {
+          clean[id] = Number(parsed.stash[id] ?? 0);
+        }
+        this.stash = clean;
+      }
+      if (Array.isArray(parsed.alloys)) {
+        this.alloys = parsed.alloys.filter(
+          (a): a is ForgedAlloy =>
+            Boolean(a && typeof a.id === 'string' && typeof a.name === 'string' && typeof a.forgePower === 'number'),
+        );
+      }
+      if (typeof parsed.essences === 'number' && Number.isFinite(parsed.essences)) {
+        this.essences = Math.max(0, Math.floor(parsed.essences));
+      }
+      if (Array.isArray(parsed.gems)) {
+        this.gems = parsed.gems
+          .filter(
+            (g): g is SocketGem =>
+              Boolean(
+                g &&
+                  typeof g.id === 'string' &&
+                  typeof g.type === 'string' &&
+                  g.type in GEMS &&
+                  typeof g.level === 'number',
+              ),
+          )
+          .map((g) => {
+            const level = Math.max(1, Math.min(MAX_GEM_LEVEL, Math.round(g.level)));
+            return {
+              id: g.id,
+              type: g.type as GemType,
+              level,
+              evolved: level >= MAX_GEM_LEVEL && Boolean(g.evolved),
+            };
+          });
+      }
+      if (parsed.weapon && typeof parsed.weapon.damage === 'number') {
+        this.weapon = parsed.weapon;
+      }
+      if (parsed.pickaxe && typeof parsed.pickaxe.minePower === 'number') {
+        this.pickaxe = parsed.pickaxe;
+      }
+      if (parsed.armor && typeof parsed.armor.maxHp === 'number') {
+        this.armor = parsed.armor;
+      }
+      if (typeof parsed.entryDepth === 'number') {
+        this.entryDepth = Math.max(1, Math.min(MAX_CAVE_DEPTH, parsed.entryDepth));
+      }
+      if (parsed.stats) {
+        this.stats = {
+          maxDepthReached: parsed.stats.maxDepthReached ?? 1,
+          oresMined: parsed.stats.oresMined ?? 0,
+          monstersDefeated: parsed.stats.monstersDefeated ?? 0,
+          itemsForged: parsed.stats.itemsForged ?? 0,
+          alloysSmelted: parsed.stats.alloysSmelted ?? 0,
+          essencesCollected: parsed.stats.essencesCollected ?? 0,
+          gemsFound: parsed.stats.gemsFound ?? 0,
+        };
+      }
+      this.maxHp = this.armor.maxHp || 100;
+      this.hp = this.maxHp;
+    } catch {
+      // ignore corrupt save
+    }
+  }
+}

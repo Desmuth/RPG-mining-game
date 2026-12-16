@@ -1,0 +1,379 @@
+import React from 'react';
+import { Volume2, VolumeX, Pause, Settings } from 'lucide-react';
+import { GEMS, LEVELS_PER_REGION, ORES, ORE_ORDER, getLevelInRegion } from '../game/data';
+import { getGemElementalDamage } from '../game/logic';
+import type { HudSnapshot, ToolSlot } from '../game/types';
+import {
+  AlloyIngotIcon,
+  ElementGemIcon,
+  EssenceOrbIcon,
+  HeartPixelIcon,
+  OreGemIcon,
+  PickaxeIcon,
+  SwordIcon,
+} from './PixelIcons';
+
+interface GameHudProps {
+  hud: HudSnapshot;
+  isTouchDevice?: boolean;
+  onSelectTool: (tool: ToolSlot) => void;
+  onInteract: () => void;
+  onRopeHome: () => void;
+  onOpenForge: () => void;
+  onOpenFurnace: () => void;
+  onOpenGems: () => void;
+  onOpenSettings: () => void;
+  onToggleMute: () => void;
+  onPause: () => void;
+}
+
+export const GameHud: React.FC<GameHudProps> = ({
+  hud,
+  isTouchDevice = false,
+  onSelectTool,
+  onInteract,
+  onRopeHome,
+  onOpenForge,
+  onOpenFurnace,
+  onOpenGems,
+  onOpenSettings,
+  onToggleMute,
+  onPause,
+}) => {
+  const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
+  const weapon = hud.weapon;
+  const pickaxe = hud.pickaxe;
+
+  const activeInventory = hud.zone === 'cave' ? hud.satchel : hud.stash;
+  const visibleOres = ORE_ORDER.filter((id) => (activeInventory[id] ?? 0) > 0);
+  const alloyCount = hud.zone === 'surface' ? hud.alloys.length : 0;
+  const essenceCount = hud.zone === 'cave' ? hud.satchelEssences : hud.essences;
+  const gemCount = hud.zone === 'cave' ? hud.satchelGems.length : hud.gems.length;
+  const weaponGem = weapon.infusedGem ? GEMS[weapon.infusedGem.type] : null;
+  const weaponElemDmg = weapon.infusedGem ? getGemElementalDamage(weapon.infusedGem) : 0;
+
+  const oreStrip = (
+    <div
+      className={`hearth-panel px-3.5 py-2 pointer-events-auto overflow-x-auto ${
+        isTouchDevice ? 'max-w-[92vw]' : 'max-w-[54vw]'
+      }`}
+    >
+      <div className="flex items-center gap-3">
+        <span className="font-pixel text-[11px] uppercase tracking-widest text-[#d6cec4] whitespace-nowrap">
+          {hud.zone === 'cave' ? 'Satchel' : 'Chest'}
+        </span>
+        {visibleOres.length === 0 && alloyCount === 0 && essenceCount === 0 && gemCount === 0 ? (
+          <span className="text-xs text-[#8f857c] whitespace-nowrap">
+            {hud.zone === 'cave' ? 'Mine ore rocks nearby' : 'No ores stored'}
+          </span>
+        ) : (
+          <div className="flex items-center gap-3">
+            {essenceCount > 0 && (
+              <div
+                title={`${essenceCount} Monster Essence`}
+                className="flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <EssenceOrbIcon className="w-4 h-4" />
+                <span className="text-xs text-[#e9d5ff] hidden md:inline">Essence</span>
+                <span className="font-mono-num text-xs font-bold text-[#f5d0fe]">
+                  {essenceCount}
+                </span>
+              </div>
+            )}
+            {gemCount > 0 && (
+              <div
+                title={`${gemCount} Elemental Gem${gemCount === 1 ? '' : 's'}`}
+                className="flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <ElementGemIcon color="#38bdf8" highlight="#e0f2fe" className="w-4 h-4" />
+                <span className="text-xs text-[#bae6fd] hidden md:inline">Gems</span>
+                <span className="font-mono-num text-xs font-bold text-[#fef3c7]">
+                  {gemCount}
+                </span>
+              </div>
+            )}
+            {alloyCount > 0 && (
+              <div
+                title={`${alloyCount} Smelted Alloy${alloyCount === 1 ? '' : 's'}`}
+                className="flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <AlloyIngotIcon color="#f59e0b" highlight="#fef08a" className="w-4 h-4" />
+                <span className="text-xs text-[#fdba74] hidden md:inline">Alloys</span>
+                <span className="font-mono-num text-xs font-bold text-[#fde68a]">
+                  {alloyCount}
+                </span>
+              </div>
+            )}
+            {visibleOres.map((id) => {
+              const def = ORES[id];
+              return (
+                <div
+                  key={id}
+                  title={def.isFuel ? `${def.name} (Furnace Fuel)` : def.name}
+                  className="flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <OreGemIcon color={def.color} highlight={def.highlight} className="w-4 h-4" />
+                  <span className="text-xs text-[#d6cec4] hidden md:inline">
+                    {def.isFuel ? 'Fuel' : def.shortName}
+                  </span>
+                  <span className="font-mono-num text-xs font-bold text-[#fef3c7]">
+                    {activeInventory[id]}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-2.5 sm:p-4">
+      {/* Top Row: Vitality & Depth (left) + Utility Icons (right) */}
+      <div className="flex items-start justify-between gap-2 sm:gap-3">
+        {/* Top-Left Cluster (+ Satchel tucked underneath on touch devices so bottom corners stay clear for thumbs) */}
+        <div className="flex flex-col items-start gap-2 min-w-0">
+          <div className="hearth-panel px-2.5 py-1.5 sm:px-3 sm:py-2 flex items-center gap-2 sm:gap-3 pointer-events-auto max-w-full">
+            <HeartPixelIcon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+            <div className="w-[74px] sm:w-[155px] shrink-0">
+              <div className="flex items-baseline justify-between gap-1 text-xs">
+                <span className="font-pixel text-[9px] sm:text-[10px] uppercase tracking-wider text-[#d6cec4]">
+                  HP
+                </span>
+                <span className="font-mono-num font-bold text-xs sm:text-sm text-[#fef3c7]">
+                  {hud.hp}/{hud.maxHp}
+                </span>
+              </div>
+              <div className="relative h-2 sm:h-2.5 w-full bg-[#130e14] border border-[#4d3f39] mt-1 overflow-hidden">
+                <div
+                  className="absolute inset-y-0 left-0 bg-[#fca5a5]/50 transition-all duration-500"
+                  style={{ width: `${hpPct}%` }}
+                />
+                <div
+                  className="absolute inset-y-0 left-0 bg-[#dc2626] transition-all duration-100"
+                  style={{ width: `${hpPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="h-6 sm:h-7 w-[1px] bg-[#4d3f39] shrink-0" aria-hidden="true" />
+
+            <div className="leading-tight min-w-0">
+              <div className="font-pixel text-[9px] sm:text-[10px] uppercase tracking-wider text-[#f59e0b] whitespace-nowrap">
+                {hud.zone === 'surface'
+                  ? 'Surface'
+                  : `D${hud.depth} · Lv ${getLevelInRegion(hud.depth)}/${LEVELS_PER_REGION}`}
+              </div>
+              <div className="text-[11px] sm:text-xs font-semibold text-[#f5efe6] truncate max-w-[78px] sm:max-w-none">
+                {hud.biomeName}
+              </div>
+            </div>
+          </div>
+
+          {isTouchDevice && oreStrip}
+        </div>
+
+        {/* Top-Right Utility Controls */}
+        <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
+          {hud.zone === 'surface' && !hud.forgeOpen && !hud.furnaceOpen && !hud.gemModalOpen && (
+            <>
+              <button
+                type="button"
+                data-testid="hud-gems-btn"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenGems();
+                }}
+                className="hearth-panel px-2.5 py-2 sm:px-3 text-[11px] sm:text-xs font-pixel text-[#e9d5ff] hover:border-[#c084fc] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Gems
+              </button>
+              <button
+                type="button"
+                data-testid="hud-furnace-btn"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenFurnace();
+                }}
+                className="hearth-panel px-2.5 py-2 sm:px-3 text-[11px] sm:text-xs font-pixel text-[#fdba74] hover:border-[#fb923c] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Furnace
+              </button>
+              <button
+                type="button"
+                data-testid="hud-forge-btn"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenForge();
+                }}
+                className="hearth-panel px-2.5 py-2 sm:px-3 text-[11px] sm:text-xs font-pixel text-[#fde68a] hover:border-[#f59e0b] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Forge
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
+            title={hud.muted ? 'Unmute [M]' : 'Mute [M]'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleMute();
+            }}
+            className="hearth-panel w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center text-[#e7ded3] hover:text-[#fde68a] hover:border-[#f59e0b] transition-colors cursor-pointer"
+          >
+            {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Open settings"
+            title="Settings"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenSettings();
+            }}
+            className="hearth-panel w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center text-[#e7ded3] hover:text-[#fde68a] hover:border-[#f59e0b] transition-colors cursor-pointer"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Pause game"
+            title="Pause [P]"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onPause();
+            }}
+            className="hearth-panel w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center text-[#e7ded3] hover:text-[#fde68a] hover:border-[#f59e0b] transition-colors cursor-pointer"
+          >
+            <Pause className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Transient Event Toast (pinned top-center so central playfield stays clear) */}
+      {hud.toastText && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-1.5 text-xs font-pixel text-[#fde68a] pixel-text-shadow pointer-events-none whitespace-nowrap">
+          {hud.toastText}
+        </div>
+      )}
+
+      {/* Desktop Bottom Row (hidden on touch devices where TouchControls owns thumb corners) */}
+      {!isTouchDevice && (
+        <div className="flex flex-col sm:flex-row items-center sm:items-end justify-between gap-3">
+          {oreStrip}
+
+          <div className="flex flex-col items-center sm:items-end gap-2 pointer-events-auto">
+            {hud.prompt && (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onInteract();
+                }}
+                className="px-4 py-2 bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] font-pixel text-xs font-bold border-2 border-[#fef3c7] shadow-lg transition-transform active:translate-y-0.5 cursor-pointer whitespace-nowrap"
+              >
+                [{hud.prompt.keyHint}] {hud.prompt.label}
+              </button>
+            )}
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectTool('weapon');
+                }}
+                className={`${
+                  hud.activeTool === 'weapon' ? 'hearth-slot-active' : 'hearth-slot'
+                } px-3 py-2 flex items-center gap-2.5 transition-colors cursor-pointer`}
+              >
+                <span className="font-mono-num text-[11px] font-bold text-[#f59e0b]">1</span>
+                <SwordIcon color={weapon.color} accent={weapon.accentColor} className="w-5 h-5" />
+                <div className="text-left leading-tight">
+                  <div className="text-xs font-semibold text-[#fef3c7] whitespace-nowrap flex items-center gap-1.5">
+                    <span>{weapon.name}</span>
+                    {weaponGem && weapon.infusedGem && (
+                      <ElementGemIcon
+                        color={weapon.infusedGem.evolved ? weaponGem.evolvedColor : weaponGem.color}
+                        highlight={
+                          weapon.infusedGem.evolved
+                            ? weaponGem.evolvedHighlight
+                            : weaponGem.highlight
+                        }
+                        evolved={Boolean(weapon.infusedGem.evolved)}
+                        className="w-3.5 h-3.5 shrink-0"
+                      />
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[#b9afa5] font-mono-num whitespace-nowrap">
+                    {weapon.qualityLabel} · {weapon.damage} DMG
+                    {weaponGem && weaponElemDmg > 0 && (
+                      <span
+                        style={{
+                          color: weapon.infusedGem?.evolved
+                            ? weaponGem.evolvedColor
+                            : weaponGem.color,
+                        }}
+                      >
+                        {' '}
+                        +{weaponElemDmg} {weaponGem.elementLabel}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectTool('pickaxe');
+                }}
+                className={`${
+                  hud.activeTool === 'pickaxe' ? 'hearth-slot-active' : 'hearth-slot'
+                } px-3 py-2 flex items-center gap-2.5 transition-colors cursor-pointer`}
+              >
+                <span className="font-mono-num text-[11px] font-bold text-[#f59e0b]">2</span>
+                <PickaxeIcon color={pickaxe.color} accent={pickaxe.accentColor} className="w-5 h-5" />
+                <div className="text-left leading-tight">
+                  <div className="text-xs font-semibold text-[#fef3c7] whitespace-nowrap">
+                    {pickaxe.name}
+                  </div>
+                  <div className="text-[11px] text-[#b9afa5] font-mono-num whitespace-nowrap">
+                    T{pickaxe.unlockTier} · {pickaxe.minePower} PWR
+                  </div>
+                </div>
+              </button>
+
+              {hud.zone === 'cave' && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onRopeHome();
+                  }}
+                  title="Climb Escape Rope home with all ores [Q]"
+                  className="hearth-panel px-3 py-2.5 text-xs font-pixel text-[#bae6fd] hover:border-[#38bdf8] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  [Q] Rope Home
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

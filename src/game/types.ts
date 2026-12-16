@@ -1,0 +1,314 @@
+export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+
+export type ZoneKind = 'surface' | 'cave';
+
+export type OreRarity =
+  | 'common'
+  | 'uncommon'
+  | 'rare'
+  | 'epic'
+  | 'legendary'
+  | 'mythical';
+
+export type OreId =
+  | 'coal'
+  // Common
+  | 'copper'
+  | 'tin'
+  | 'zinc'
+  // Uncommon
+  | 'iron'
+  | 'nickel'
+  | 'cobalt'
+  // Rare
+  | 'silver'
+  | 'platinum'
+  | 'titanium'
+  // Epic
+  | 'gold'
+  | 'orichalcum'
+  | 'palladium'
+  // Legendary
+  | 'emberite'
+  | 'mythril'
+  | 'adamantite'
+  | 'solarite'
+  // Mythical
+  | 'starcore'
+  | 'astralite'
+  | 'voidium';
+
+export type OreInventory = Record<OreId, number>;
+
+export interface ForgedAlloy {
+  id: string;
+  name: string;
+  rarity: OreRarity;
+  components: [OreId, OreId, OreId];
+  forgePower: number;
+  forgeTier: number;
+  color: string;
+  highlight: string;
+}
+
+export type CrucibleIngredient =
+  | { kind: 'ore'; oreId: OreId }
+  | { kind: 'alloy'; alloyId: string };
+
+export type ToolSlot = 'weapon' | 'pickaxe';
+
+export type GearCategory = 'weapon' | 'pickaxe' | 'armor';
+
+export type GemType = 'ruby' | 'sapphire' | 'emerald' | 'topaz';
+
+export type GemElement = 'fire' | 'ice' | 'poison' | 'lightning';
+
+export interface GemDef {
+  id: GemType;
+  name: string;
+  evolvedName: string;
+  element: GemElement;
+  elementLabel: string;
+  color: string;
+  highlight: string;
+  evolvedColor: string;
+  evolvedHighlight: string;
+  effectText: string;
+  evolvedEffectText: string;
+}
+
+export interface SocketGem {
+  id: string;
+  type: GemType;
+  level: number;
+  evolved?: boolean;
+}
+
+export interface GameSettings {
+  screenShake: boolean;
+  soundEnabled: boolean;
+  autoGodHit: boolean;
+}
+
+export interface ForgedGearItem {
+  category: GearCategory;
+  name: string;
+  materialName: string;
+  qualityLabel: string;
+  qualityPoints: number;
+  oreCount: number;
+  unlockTier: number;
+  color: string;
+  accentColor: string;
+  // Weapon stats
+  damage: number;
+  range: number;
+  knockback: number;
+  cooldown: number;
+  // Pickaxe stats
+  minePower: number;
+  mineCooldown: number;
+  // Armor stats
+  maxHp: number;
+  lightRadius: number;
+  // Elemental gem fusion (weapons)
+  infusedGem?: { type: GemType; level: number; evolved?: boolean } | null;
+}
+
+export type ForgeHitGrade = 'bad' | 'ok' | 'good' | 'great' | 'perfect' | 'god';
+
+export interface ForgeStrikeResult {
+  grade: ForgeHitGrade;
+  label: string;
+  points: number;
+  color: string;
+  position: number;
+}
+
+export interface OreDef {
+  id: OreId;
+  name: string;
+  shortName: string;
+  rarity: OreRarity | 'fuel';
+  isFuel?: boolean;
+  color: string;
+  highlight: string;
+  rockTint: string;
+  minDepth: number;
+  maxDepth: number;
+  tierRequired: number;
+  maxHp: number;
+  dropMin: number;
+  dropMax: number;
+  forgePower: number;
+  forgeTier: number;
+}
+
+export type EnemyKind =
+  | 'slime'
+  | 'bat'
+  | 'beetle'
+  | 'spore_caster'
+  | 'magma_imp'
+  | 'obsidian_golem'
+  | 'crystal_wraith';
+
+export type EnemyPolicy = 'hop_chaser' | 'orbiter' | 'charger' | 'ranged_kiter';
+
+export type EnemyBehaviorState = 'idle' | 'move' | 'windup' | 'active' | 'recover' | 'ko';
+
+export interface Enemy {
+  id: number;
+  kind: EnemyKind;
+  name: string;
+  policy: EnemyPolicy;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  damage: number;
+  speed: number;
+  state: EnemyBehaviorState;
+  stateTimer: number;
+  hitFlashTimer: number;
+  facing: number; // -1 left, 1 right
+  dirX: number;
+  dirY: number;
+  orbitAngle: number;
+  koTimer: number;
+  hasToken: boolean;
+  burnTimer?: number;
+  burnDps?: number;
+  poisonTimer?: number;
+  poisonDps?: number;
+  chillTimer?: number;
+  freezeTimer?: number;
+  dotTickAccum?: number;
+}
+
+export interface OreDropEntry {
+  oreId: OreId;
+  amount: number;
+}
+
+export interface OreNode {
+  id: number;
+  tx: number;
+  ty: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  tierRequired: number;
+  drops: OreDropEntry[];
+  gemDrop?: GemType | null;
+  hitFlashTimer: number;
+  shakeTimer: number;
+}
+
+export interface Pickup {
+  id: number;
+  kind?: 'ore' | 'essence' | 'gem';
+  oreId: OreId;
+  gemType?: GemType;
+  gemLevel?: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  z: number;
+  vz: number;
+  amount: number;
+  age: number;
+}
+
+export interface Projectile {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  color: string;
+  life: number;
+  fromPlayer: boolean;
+}
+
+export interface CaveTileGrid {
+  depth: number;
+  width: number;
+  height: number;
+  // 0 = floor, 1 = wall, 2 = exit ladder (to surface), 3 = stairs down (deeper)
+  tiles: Uint8Array;
+  spawnX: number;
+  spawnY: number;
+  ladderDownX: number;
+  ladderDownY: number;
+}
+
+export interface DepthBiome {
+  region: number;
+  name: string;
+  subtitle: string;
+  floorPrimary: string;
+  floorSecondary: string;
+  wallTop: string;
+  wallSide: string;
+  ambientDarkness: number;
+  glowColor: string;
+  ores: OreId[];
+  enemies: EnemyKind[];
+  enemyBudget: number;
+  minRocks: number;
+  maxRocks: number;
+}
+
+export interface InteractionPrompt {
+  id: 'forge' | 'furnace' | 'enter_cave' | 'exit_cave' | 'descend' | 'hearth';
+  label: string;
+  keyHint: string;
+}
+
+export interface RunStats {
+  maxDepthReached: number;
+  oresMined: number;
+  monstersDefeated: number;
+  itemsForged: number;
+  alloysSmelted: number;
+  essencesCollected: number;
+  gemsFound: number;
+}
+
+export interface HudSnapshot {
+  phase: GamePhase;
+  zone: ZoneKind;
+  depth: number;
+  biomeName: string;
+  hp: number;
+  maxHp: number;
+  activeTool: ToolSlot;
+  weapon: ForgedGearItem;
+  pickaxe: ForgedGearItem;
+  armor: ForgedGearItem;
+  stash: OreInventory;
+  satchel: OreInventory;
+  alloys: ForgedAlloy[];
+  essences: number;
+  satchelEssences: number;
+  gems: SocketGem[];
+  satchelGems: SocketGem[];
+  forgeOpen: boolean;
+  furnaceOpen: boolean;
+  gemModalOpen: boolean;
+  settingsOpen: boolean;
+  settings: GameSettings;
+  muted: boolean;
+  prompt: InteractionPrompt | null;
+  toastText: string | null;
+  lastDeathLostOres: number;
+  stats: RunStats;
+}

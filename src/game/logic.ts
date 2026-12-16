@@ -1,0 +1,1258 @@
+import {
+  EMPTY_INVENTORY,
+  ENEMY_CONFIGS,
+  GEMS,
+  GEM_ORDER,
+  LEVELS_PER_REGION,
+  MAX_CAVE_DEPTH,
+  MAX_GEM_LEVEL,
+  ORES,
+  ORE_ORDER,
+  RARITY_META,
+  TILE_SIZE,
+  getBiomeForDepth,
+  getLevelInRegion,
+} from './data';
+import type {
+  CaveTileGrid,
+  CrucibleIngredient,
+  Enemy,
+  EnemyKind,
+  ForgeHitGrade,
+  ForgeStrikeResult,
+  ForgedAlloy,
+  ForgedGearItem,
+  GameSettings,
+  GearCategory,
+  GemElement,
+  GemType,
+  OreDropEntry,
+  OreId,
+  OreInventory,
+  OreNode,
+  OreRarity,
+  SocketGem,
+} from './types';
+
+export function createRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state += 0x6d2b79f5;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function getTotalOres(stash: OreInventory, satchel: OreInventory): OreInventory {
+  const total = EMPTY_INVENTORY();
+  for (const id of ORE_ORDER) {
+    total[id] = (stash[id] ?? 0) + (satchel[id] ?? 0);
+  }
+  return total;
+}
+
+export const MAX_FORGE_ORES = 5;
+export const FORGE_STRIKE_COUNT = 3;
+export const ALLOY_ORE_COUNT = 3;
+export const ALLOY_COAL_COST = 1;
+
+export function canForgeWithOres(
+  inventory: OreInventory,
+  selectedOres: OreId[],
+): boolean {
+  if (selectedOres.length < 1 || selectedOres.length > MAX_FORGE_ORES) {
+    return false;
+  }
+  const counts: Partial<OreInventory> = {};
+  for (const id of selectedOres) {
+    if (ORES[id].isFuel) return false;
+    counts[id] = (counts[id] ?? 0) + 1;
+  }
+  for (const id of ORE_ORDER) {
+    const needed = counts[id] ?? 0;
+    if (needed > (inventory[id] ?? 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function deductSelectedOres(
+  inventory: OreInventory,
+  selectedOres: OreId[],
+): OreInventory | null {
+  if (!canForgeWithOres(inventory, selectedOres)) {
+    return null;
+  }
+  const next = { ...inventory };
+  for (const id of selectedOres) {
+    next[id] = Math.max(0, (next[id] ?? 0) - 1);
+  }
+  return next;
+}
+
+export function canForgeWithCrucible(
+  inventory: OreInventory,
+  alloys: ForgedAlloy[],
+  ingredients: CrucibleIngredient[],
+): boolean {
+  if (ingredients.length < 1 || ingredients.length > MAX_FORGE_ORES) {
+    return false;
+  }
+  const oreCounts: Partial<OreInventory> = {};
+  const usedAlloyIds = new Set<string>();
+  const alloySet = new Set(alloys.map((a) => a.id));
+
+  for (const ing of ingredients) {
+    if (ing.kind === 'ore') {
+      if (ORES[ing.oreId].isFuel) return false;
+      oreCounts[ing.oreId] = (oreCounts[ing.oreId] ?? 0) + 1;
+    } else {
+      if (!alloySet.has(ing.alloyId) || usedAlloyIds.has(ing.alloyId)) {
+        return false;
+      }
+      usedAlloyIds.add(ing.alloyId);
+    }
+  }
+
+  for (const id of ORE_ORDER) {
+    if ((oreCounts[id] ?? 0) > (inventory[id] ?? 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function deductCrucibleIngredients(
+  inventory: OreInventory,
+  alloys: ForgedAlloy[],
+  ingredients: CrucibleIngredient[],
+): { nextStash: OreInventory; nextAlloys: ForgedAlloy[] } | null {
+  if (!canForgeWithCrucible(inventory, alloys, ingredients)) {
+    return null;
+  }
+  const nextStash = { ...inventory };
+  const usedAlloyIds = new Set<string>();
+  for (const ing of ingredients) {
+    if (ing.kind === 'ore') {
+      nextStash[ing.oreId] = Math.max(0, (nextStash[ing.oreId] ?? 0) - 1);
+    } else {
+      usedAlloyIds.add(ing.alloyId);
+    }
+  }
+  const nextAlloys = alloys.filter((a) => !usedAlloyIds.has(a.id));
+  return { nextStash, nextAlloys };
+}
+
+export function canSmeltAlloy(
+  inventory: OreInventory,
+  selectedOres: OreId[],
+): boolean {
+  if (selectedOres.length !== ALLOY_ORE_COUNT) return false;
+  if ((inventory.coal ?? 0) < ALLOY_COAL_COST) return false;
+
+  const counts: Partial<OreInventory> = {};
+  for (const id of selectedOres) {
+    if (ORES[id].isFuel) return false;
+    counts[id] = (counts[id] ?? 0) + 1;
+  }
+  for (const id of ORE_ORDER) {
+    if ((counts[id] ?? 0) > (inventory[id] ?? 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildAlloyName(ores: [OreId, OreId, OreId]): string {
+  const unique = Array.from(new Set(ores));
+  const sorted = [...unique].sort((a, b) => ORES[b].forgePower - ORES[a].forgePower);
+  const has = (id: OreId) => unique.includes(id);
+
+  if (unique.length === 1) {
+    return `Refined ${ORES[unique[0]].shortName} Ingot`;
+  }
+  if (has('starcore') && has('voidium')) return 'Nebula Alloy';
+  if (has('emberite') && has('mythril')) return 'Dragonsteel Alloy';
+  if (has('gold') && has('silver')) return 'Electrum Alloy';
+  if (has('iron') && has('nickel')) return 'Invar Alloy';
+  if (has('copper') && has('tin')) return 'Bronze Alloy';
+  if (has('copper') && has('zinc')) return 'Brass Alloy';
+
+  return `${ORES[sorted[0]].shortName}-${ORES[sorted[1]].shortName} Alloy`;
+}
+
+export function smeltAlloy(
+  inventory: OreInventory,
+  selectedOres: OreId[],
+  alloyId = `alloy_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+): { nextStash: OreInventory; alloy: ForgedAlloy } | null {
+  if (!canSmeltAlloy(inventory, selectedOres)) {
+    return null;
+  }
+
+  const nextStash = { ...inventory };
+  nextStash.coal = Math.max(0, (nextStash.coal ?? 0) - ALLOY_COAL_COST);
+  for (const id of selectedOres) {
+    nextStash[id] = Math.max(0, (nextStash[id] ?? 0) - 1);
+  }
+
+  const trio: [OreId, OreId, OreId] = [selectedOres[0], selectedOres[1], selectedOres[2]];
+  let rawPower = 0;
+  let maxTier = 1;
+  let bestOre = trio[0];
+  let topRarity: OreRarity = 'common';
+  let topRank = 0;
+
+  for (const id of trio) {
+    const def = ORES[id];
+    rawPower += def.forgePower;
+    if (def.forgeTier > maxTier) maxTier = def.forgeTier;
+    if (def.forgePower > ORES[bestOre].forgePower) bestOre = id;
+    if (!def.isFuel && def.rarity !== 'fuel') {
+      const rank = RARITY_META[def.rarity].rank;
+      if (rank > topRank) {
+        topRank = rank;
+        topRarity = def.rarity;
+      }
+    }
+  }
+
+  const uniqueCount = new Set(trio).size;
+  const forgePower = Math.round(rawPower * 1.28) + (uniqueCount >= 2 ? 2 : 0);
+
+  const alloy: ForgedAlloy = {
+    id: alloyId,
+    name: buildAlloyName(trio),
+    rarity: topRarity,
+    components: trio,
+    forgePower,
+    forgeTier: maxTier,
+    color: ORES[bestOre].color,
+    highlight: ORES[bestOre].highlight,
+  };
+
+  return { nextStash, alloy };
+}
+
+export function evaluateForgeStrike(
+  position: number,
+  autoGodHit = false,
+): ForgeStrikeResult {
+  if (autoGodHit) {
+    return {
+      grade: 'god',
+      label: 'God Hit!',
+      points: 10,
+      color: '#fef08a',
+      position: 0,
+    };
+  }
+
+  const clamped = Math.max(-1, Math.min(1, position));
+  const abs = Math.abs(clamped);
+
+  if (abs <= 0.04) {
+    return {
+      grade: 'god',
+      label: 'God Hit!',
+      points: 10,
+      color: '#fef08a',
+      position: clamped,
+    };
+  }
+  if (abs <= 0.12) {
+    return {
+      grade: 'perfect',
+      label: 'Perfect',
+      points: 5,
+      color: '#fbbf24',
+      position: clamped,
+    };
+  }
+  if (abs <= 0.25) {
+    return {
+      grade: 'great',
+      label: 'Great',
+      points: 3,
+      color: '#4ade80',
+      position: clamped,
+    };
+  }
+  if (abs <= 0.44) {
+    return {
+      grade: 'good',
+      label: 'Good',
+      points: 1,
+      color: '#38bdf8',
+      position: clamped,
+    };
+  }
+  if (abs <= 0.68) {
+    return {
+      grade: 'ok',
+      label: 'Ok',
+      points: 0,
+      color: '#cbd5e1',
+      position: clamped,
+    };
+  }
+  return {
+    grade: 'bad',
+    label: 'Bad',
+    points: -1,
+    color: '#f87171',
+    position: clamped,
+  };
+}
+
+export interface StrikeFxConfig {
+  smokeCount: number;
+  sparkCount: number;
+  slowMotionMs: number;
+  slowMotionScale: number;
+  holyLight: boolean;
+  finishDelayMs: number;
+}
+
+export function getStrikeFxConfig(grade: ForgeHitGrade): StrikeFxConfig {
+  switch (grade) {
+    case 'bad':
+      return {
+        smokeCount: 12,
+        sparkCount: 0,
+        slowMotionMs: 0,
+        slowMotionScale: 1,
+        holyLight: false,
+        finishDelayMs: 560,
+      };
+    case 'ok':
+      return {
+        smokeCount: 0,
+        sparkCount: 0,
+        slowMotionMs: 0,
+        slowMotionScale: 1,
+        holyLight: false,
+        finishDelayMs: 460,
+      };
+    case 'good':
+      return {
+        smokeCount: 0,
+        sparkCount: 10,
+        slowMotionMs: 0,
+        slowMotionScale: 1,
+        holyLight: false,
+        finishDelayMs: 520,
+      };
+    case 'great':
+      return {
+        smokeCount: 0,
+        sparkCount: 26,
+        slowMotionMs: 0,
+        slowMotionScale: 1,
+        holyLight: false,
+        finishDelayMs: 580,
+      };
+    case 'perfect':
+      return {
+        smokeCount: 0,
+        sparkCount: 60,
+        slowMotionMs: 480,
+        slowMotionScale: 0.16,
+        holyLight: false,
+        finishDelayMs: 920,
+      };
+    case 'god':
+      return {
+        smokeCount: 0,
+        sparkCount: 52,
+        slowMotionMs: 580,
+        slowMotionScale: 0.16,
+        holyLight: true,
+        finishDelayMs: 980,
+      };
+  }
+}
+
+export function getQualityLabel(qualityPoints: number): string {
+  if (qualityPoints >= 22) return 'Godforged';
+  if (qualityPoints >= 14) return 'Masterwork';
+  if (qualityPoints >= 7) return 'Superior';
+  if (qualityPoints >= 2) return 'Fine';
+  if (qualityPoints >= 0) return 'Tempered';
+  return 'Crude';
+}
+
+export interface RedeemCodeResult {
+  ok: boolean;
+  code: string;
+  nextStash: OreInventory;
+  nextSettings: GameSettings;
+  message: string;
+}
+
+export function redeemSecretCode(
+  rawCode: string,
+  stash: OreInventory,
+  settings: GameSettings,
+): RedeemCodeResult {
+  const code = rawCode.trim().toUpperCase();
+  if (!code) {
+    return {
+      ok: false,
+      code: '',
+      nextStash: stash,
+      nextSettings: settings,
+      message: 'Enter a code before redeeming.',
+    };
+  }
+
+  if (code === 'ALLMINE') {
+    const nextStash = { ...stash };
+    for (const id of ORE_ORDER) {
+      nextStash[id] = (nextStash[id] ?? 0) + 99;
+    }
+    return {
+      ok: true,
+      code,
+      nextStash,
+      nextSettings: settings,
+      message: 'Code ALLMINE redeemed: +99 of every ore added to your Smithy Chest!',
+    };
+  }
+
+  if (code === 'SMACK') {
+    return {
+      ok: true,
+      code,
+      nextStash: stash,
+      nextSettings: { ...settings, autoGodHit: true },
+      message: 'Code SMACK activated: Every hammer strike is now an automatic God Hit!',
+    };
+  }
+
+  return {
+    ok: false,
+    code,
+    nextStash: stash,
+    nextSettings: settings,
+    message: `Unknown code "${code}".`,
+  };
+}
+
+export function computeForgedItem(
+  category: GearCategory,
+  selectedInputs: Array<OreId | CrucibleIngredient>,
+  qualityPoints: number,
+  alloysLookup: ForgedAlloy[] = [],
+): ForgedGearItem {
+  const normalized: CrucibleIngredient[] =
+    selectedInputs.length > 0
+      ? selectedInputs.slice(0, MAX_FORGE_ORES).map((entry) =>
+          typeof entry === 'string' ? { kind: 'ore', oreId: entry } : entry,
+        )
+      : [{ kind: 'ore', oreId: 'copper' }];
+
+  const alloyMap = new Map(alloysLookup.map((a) => [a.id, a]));
+
+  let totalPower = 0;
+  let maxUnlockTier = 1;
+  let slotUnits = 0;
+
+  let domLabel = 'Copper';
+  let domColor = ORES.copper.color;
+  let domHighlight = ORES.copper.highlight;
+  let bestScore = -1;
+
+  const oreFreq: Partial<Record<OreId, number>> = {};
+  for (const ing of normalized) {
+    if (ing.kind === 'ore') {
+      oreFreq[ing.oreId] = (oreFreq[ing.oreId] ?? 0) + 1;
+    }
+  }
+
+  for (const ing of normalized) {
+    if (ing.kind === 'ore') {
+      const def = ORES[ing.oreId];
+      totalPower += def.forgePower;
+      if (def.forgeTier > maxUnlockTier) maxUnlockTier = def.forgeTier;
+      slotUnits += 1;
+
+      const count = oreFreq[ing.oreId] ?? 0;
+      const score = count * 100 + def.forgePower;
+      if (score > bestScore && !def.isFuel) {
+        bestScore = score;
+        domLabel = def.shortName;
+        domColor = def.color;
+        domHighlight = def.highlight;
+      }
+    } else {
+      const alloy = alloyMap.get(ing.alloyId);
+      if (alloy) {
+        totalPower += alloy.forgePower;
+        if (alloy.forgeTier > maxUnlockTier) maxUnlockTier = alloy.forgeTier;
+        slotUnits += 1.5;
+        const score = 200 + alloy.forgePower;
+        if (score > bestScore) {
+          bestScore = score;
+          domLabel = alloy.name.replace(/ (Alloy|Ingot)$/i, '');
+          domColor = alloy.color;
+          domHighlight = alloy.highlight;
+        }
+      }
+    }
+  }
+
+  const qualityLabel = getQualityLabel(qualityPoints);
+  const qualityMult = Math.max(0.75, 1 + qualityPoints * 0.045);
+
+  const templateNoun =
+    category === 'weapon' ? 'Blade' : category === 'pickaxe' ? 'Pickaxe' : 'Mail';
+  const name = `${qualityLabel} ${domLabel} ${templateNoun}`;
+
+  // Base formulas scaled smoothly by total ore/alloy forgePower & qualityPoints
+  const damage =
+    category === 'weapon'
+      ? Math.max(14, Math.round((10 + totalPower * 0.62) * qualityMult))
+      : 0;
+  const range =
+    category === 'weapon'
+      ? Math.min(88, Math.round(48 + Math.min(22, slotUnits * 3) + Math.max(0, qualityPoints) * 0.45))
+      : 48;
+  const knockback =
+    category === 'weapon'
+      ? Math.round((175 + totalPower * 1.1) * (0.95 + Math.max(0, qualityPoints) * 0.01))
+      : 120;
+  const cooldown =
+    category === 'weapon'
+      ? Math.max(0.16, Number((0.34 - Math.min(0.08, slotUnits * 0.012) - Math.max(0, qualityPoints) * 0.0025).toFixed(3)))
+      : 0.34;
+
+  const minePower =
+    category === 'pickaxe'
+      ? Math.max(10, Math.round((8 + totalPower * 0.52) * qualityMult))
+      : 0;
+  const mineCooldown =
+    category === 'pickaxe'
+      ? Math.max(0.15, Number((0.34 - Math.min(0.08, slotUnits * 0.012) - Math.max(0, qualityPoints) * 0.0025).toFixed(3)))
+      : 0.34;
+
+  const maxHp =
+    category === 'armor'
+      ? Math.max(105, Math.round((95 + totalPower * 1.65) * (1 + Math.max(-3, qualityPoints) * 0.025)))
+      : 0;
+  const lightRadius =
+    category === 'armor'
+      ? Math.min(320, Math.round(150 + totalPower * 0.6 + Math.max(0, qualityPoints) * 1.6))
+      : 0;
+
+  return {
+    category,
+    name,
+    materialName: domLabel,
+    qualityLabel,
+    qualityPoints,
+    oreCount: normalized.length,
+    unlockTier: maxUnlockTier,
+    color: domColor,
+    accentColor: domHighlight,
+    damage,
+    range,
+    knockback,
+    cooldown,
+    minePower,
+    mineCooldown,
+    maxHp,
+    lightRadius,
+  };
+}
+
+export interface MiningHitResult {
+  damage: number;
+  effective: boolean;
+  requiredTier: number;
+}
+
+export function computeMiningHit(
+  pickaxe: ForgedGearItem,
+  target: OreId | number,
+): MiningHitResult {
+  const requiredTier = typeof target === 'number' ? target : ORES[target].tierRequired;
+  const basePower = pickaxe.minePower || 10;
+  const effective = pickaxe.unlockTier >= requiredTier;
+  const damage = effective ? basePower : Math.max(2, Math.floor(basePower * 0.22));
+  return {
+    damage,
+    effective,
+    requiredTier,
+  };
+}
+
+export const GEM_UPGRADE_COSTS: Record<number, number> = {
+  1: 3,
+  2: 6,
+  3: 10,
+  4: 15,
+};
+
+export const GEM_EVOLVE_COST = 20;
+
+export const GEM_ELEMENTAL_DAMAGE_BY_LEVEL: Record<number, number> = {
+  1: 5,
+  2: 10,
+  3: 17,
+  4: 26,
+  5: 38,
+};
+
+export const GEM_EVOLVED_ELEMENTAL_DAMAGE = 56;
+
+export function getGemDisplayName(
+  gem: { type: GemType; level: number; evolved?: boolean } | null | undefined,
+): string {
+  if (!gem) return '';
+  const def = GEMS[gem.type];
+  return gem.evolved ? def.evolvedName : def.name;
+}
+
+export function getGemUpgradeCost(level: number): number {
+  if (level >= MAX_GEM_LEVEL || level < 1) return 0;
+  return GEM_UPGRADE_COSTS[level] ?? 15;
+}
+
+export function getGemEvolveCost(
+  gem: { type: GemType; level: number; evolved?: boolean } | null | undefined,
+): number {
+  if (!gem || gem.level < MAX_GEM_LEVEL || gem.evolved) return 0;
+  return GEM_EVOLVE_COST;
+}
+
+export function canUpgradeGem(
+  gem: { type: GemType; level: number; evolved?: boolean } | null | undefined,
+  essences: number,
+): boolean {
+  if (!gem) return false;
+  if (gem.level < 1 || gem.level >= MAX_GEM_LEVEL) return false;
+  return essences >= getGemUpgradeCost(gem.level);
+}
+
+export function canEvolveGem(
+  gem: { type: GemType; level: number; evolved?: boolean } | null | undefined,
+  essences: number,
+): boolean {
+  if (!gem) return false;
+  if (gem.level < MAX_GEM_LEVEL || gem.evolved) return false;
+  return essences >= GEM_EVOLVE_COST;
+}
+
+export function upgradeGem(
+  gems: SocketGem[],
+  gemId: string,
+  essences: number,
+): { nextGems: SocketGem[]; nextEssences: number; upgradedGem: SocketGem } | null {
+  const idx = gems.findIndex((g) => g.id === gemId);
+  if (idx === -1) return null;
+  const target = gems[idx];
+  if (!canUpgradeGem(target, essences)) return null;
+  const cost = getGemUpgradeCost(target.level);
+  const upgradedGem: SocketGem = {
+    ...target,
+    level: Math.min(MAX_GEM_LEVEL, target.level + 1),
+  };
+  const nextGems = gems.map((g, i) => (i === idx ? upgradedGem : g));
+  return {
+    nextGems,
+    nextEssences: essences - cost,
+    upgradedGem,
+  };
+}
+
+export function evolveGem(
+  gems: SocketGem[],
+  gemId: string,
+  essences: number,
+): { nextGems: SocketGem[]; nextEssences: number; evolvedGem: SocketGem } | null {
+  const idx = gems.findIndex((g) => g.id === gemId);
+  if (idx === -1) return null;
+  const target = gems[idx];
+  if (!canEvolveGem(target, essences)) return null;
+  const evolvedGem: SocketGem = {
+    ...target,
+    level: MAX_GEM_LEVEL,
+    evolved: true,
+  };
+  const nextGems = gems.map((g, i) => (i === idx ? evolvedGem : g));
+  return {
+    nextGems,
+    nextEssences: essences - GEM_EVOLVE_COST,
+    evolvedGem,
+  };
+}
+
+export function getGemElementalDamage(
+  gem: { type: GemType; level: number; evolved?: boolean } | null | undefined,
+): number {
+  if (!gem) return 0;
+  if (gem.evolved) return GEM_EVOLVED_ELEMENTAL_DAMAGE;
+  const clamped = Math.max(1, Math.min(MAX_GEM_LEVEL, Math.round(gem.level)));
+  return GEM_ELEMENTAL_DAMAGE_BY_LEVEL[clamped] ?? 5;
+}
+
+export function fuseGemToWeapon(
+  weapon: ForgedGearItem,
+  gems: SocketGem[],
+  gemId: string,
+): {
+  nextWeapon: ForgedGearItem;
+  nextGems: SocketGem[];
+  previousGemReturned: SocketGem | null;
+} | null {
+  if (weapon.category !== 'weapon') return null;
+  const idx = gems.findIndex((g) => g.id === gemId);
+  if (idx === -1) return null;
+
+  const chosen = gems[idx];
+  const nextGems = gems.filter((_, i) => i !== idx);
+  let previousGemReturned: SocketGem | null = null;
+
+  if (weapon.infusedGem) {
+    previousGemReturned = {
+      id: `gem_ret_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      type: weapon.infusedGem.type,
+      level: Math.max(1, Math.min(MAX_GEM_LEVEL, weapon.infusedGem.level)),
+      ...(weapon.infusedGem.evolved ? { evolved: true } : {}),
+    };
+    nextGems.push(previousGemReturned);
+  }
+
+  const nextWeapon: ForgedGearItem = {
+    ...weapon,
+    infusedGem: {
+      type: chosen.type,
+      level: Math.max(1, Math.min(MAX_GEM_LEVEL, chosen.level)),
+      ...(chosen.evolved ? { evolved: true } : {}),
+    },
+  };
+
+  return { nextWeapon, nextGems, previousGemReturned };
+}
+
+export function upgradeWeaponInfusedGem(
+  weapon: ForgedGearItem,
+  essences: number,
+): { nextWeapon: ForgedGearItem; nextEssences: number } | null {
+  if (weapon.category !== 'weapon' || !weapon.infusedGem) return null;
+  if (!canUpgradeGem(weapon.infusedGem, essences)) return null;
+  const cost = getGemUpgradeCost(weapon.infusedGem.level);
+  const nextLevel = Math.min(MAX_GEM_LEVEL, weapon.infusedGem.level + 1);
+  return {
+    nextWeapon: {
+      ...weapon,
+      infusedGem: {
+        ...weapon.infusedGem,
+        level: nextLevel,
+      },
+    },
+    nextEssences: essences - cost,
+  };
+}
+
+export function evolveWeaponInfusedGem(
+  weapon: ForgedGearItem,
+  essences: number,
+): { nextWeapon: ForgedGearItem; nextEssences: number } | null {
+  if (weapon.category !== 'weapon' || !weapon.infusedGem) return null;
+  if (!canEvolveGem(weapon.infusedGem, essences)) return null;
+  return {
+    nextWeapon: {
+      ...weapon,
+      infusedGem: {
+        type: weapon.infusedGem.type,
+        level: MAX_GEM_LEVEL,
+        evolved: true,
+      },
+    },
+    nextEssences: essences - GEM_EVOLVE_COST,
+  };
+}
+
+export function getMonsterEssenceDrop(kind: EnemyKind, depth: number): number {
+  if (depth >= 21) return kind === 'obsidian_golem' || kind === 'crystal_wraith' ? 3 : 2;
+  if (depth >= 11) return 2;
+  if (kind === 'beetle' || kind === 'spore_caster') return 2;
+  return 1;
+}
+
+export interface WeaponHitResult {
+  damage: number;
+  elementalDamage: number;
+  totalDamage: number;
+  element: GemElement | null;
+  elementColor: string | null;
+  evolved: boolean;
+  knockbackVx: number;
+  knockbackVy: number;
+  isKill: boolean;
+}
+
+export function computeWeaponHit(
+  weapon: ForgedGearItem,
+  enemyHp: number,
+  dirX: number,
+  dirY: number,
+  isPickaxeFallback = false,
+): WeaponHitResult {
+  const rawDamage = weapon.damage || 16;
+  const damage = isPickaxeFallback ? Math.max(6, Math.floor(rawDamage * 0.5)) : rawDamage;
+  const gem = !isPickaxeFallback ? weapon.infusedGem : null;
+  const elementalDamage = gem ? getGemElementalDamage(gem) : 0;
+  const totalDamage = damage + elementalDamage;
+  const gemDef = gem ? GEMS[gem.type] : null;
+  const evolved = Boolean(gem?.evolved);
+  const kb = (weapon.knockback || 180) * (isPickaxeFallback ? 0.65 : 1);
+  const len = Math.hypot(dirX, dirY) || 1;
+  return {
+    damage,
+    elementalDamage,
+    totalDamage,
+    element: gemDef?.element ?? null,
+    elementColor: gemDef ? (evolved ? gemDef.evolvedColor : gemDef.color) : null,
+    evolved,
+    knockbackVx: (dirX / len) * kb,
+    knockbackVy: (dirY / len) * kb,
+    isKill: enemyHp - totalDamage <= 0,
+  };
+}
+
+export const TOPAZ_CHAIN_MAX_TARGETS = 4;
+
+export function selectLightningChainTargets<T extends { id: number; x: number; y: number }>(
+  originId: number,
+  originX: number,
+  originY: number,
+  candidates: readonly T[],
+  maxHops = TOPAZ_CHAIN_MAX_TARGETS,
+  maxHopDist = 148,
+): T[] {
+  const chainedIds = new Set<number>([originId]);
+  const selected: T[] = [];
+  let sourceX = originX;
+  let sourceY = originY;
+
+  for (let hop = 0; hop < maxHops; hop++) {
+    let bestTarget: T | null = null;
+    let bestDist = maxHopDist;
+    for (const candidate of candidates) {
+      if (chainedIds.has(candidate.id)) continue;
+      const d = Math.hypot(candidate.x - sourceX, candidate.y - sourceY);
+      if (d < bestDist) {
+        bestDist = d;
+        bestTarget = candidate;
+      }
+    }
+    if (!bestTarget) break;
+    chainedIds.add(bestTarget.id);
+    selected.push(bestTarget);
+    sourceX = bestTarget.x;
+    sourceY = bestTarget.y;
+  }
+
+  return selected;
+}
+
+export function bankSatchelToStash(
+  stash: OreInventory,
+  satchel: OreInventory,
+): { nextStash: OreInventory; bankedTotal: number; summary: string } {
+  const nextStash = { ...stash };
+  let bankedTotal = 0;
+  const parts: string[] = [];
+  for (const id of ORE_ORDER) {
+    const count = satchel[id] ?? 0;
+    if (count > 0) {
+      nextStash[id] = (nextStash[id] ?? 0) + count;
+      bankedTotal += count;
+      parts.push(`+${count} ${ORES[id].shortName}`);
+    }
+  }
+  return {
+    nextStash,
+    bankedTotal,
+    summary: parts.length > 0 ? `Banked ${parts.slice(0, 3).join(', ')}` : 'Returned Safely',
+  };
+}
+
+export function applyCaveDefeat(satchel: OreInventory): {
+  keptSatchel: OreInventory;
+  lostCount: number;
+} {
+  const keptSatchel = EMPTY_INVENTORY();
+  let lostCount = 0;
+  for (const id of ORE_ORDER) {
+    const count = satchel[id] ?? 0;
+    const lost = Math.floor(count * 0.35);
+    keptSatchel[id] = Math.max(0, count - lost);
+    lostCount += lost;
+  }
+  return { keptSatchel, lostCount };
+}
+
+export function applyCaveTreasureDefeat(
+  satchelEssences: number,
+  satchelGems: SocketGem[],
+): {
+  keptEssences: number;
+  keptGems: SocketGem[];
+  lostEssences: number;
+  lostGems: number;
+} {
+  const lostEssences = Math.floor(Math.max(0, satchelEssences) * 0.35);
+  const keptEssences = Math.max(0, satchelEssences - lostEssences);
+  const lostGems = Math.floor(satchelGems.length * 0.35);
+  const keptGems = satchelGems.slice(0, Math.max(0, satchelGems.length - lostGems));
+  return { keptEssences, keptGems, lostEssences, lostGems };
+}
+
+export interface GeneratedCave {
+  grid: CaveTileGrid;
+  ores: OreNode[];
+  enemies: Enemy[];
+}
+
+export function generateCaveFloor(depth: number, seed: number): GeneratedCave {
+  const width = 42;
+  const height = 32;
+  const tiles = new Uint8Array(width * height);
+  tiles.fill(1); // Start solid wall
+
+  const rng = createRng(seed + depth * 9973);
+  const biome = getBiomeForDepth(depth);
+
+  const carveDisk = (cx: number, cy: number, radius: number) => {
+    const r2 = radius * radius;
+    for (
+      let y = Math.max(2, Math.floor(cy - radius));
+      y <= Math.min(height - 3, Math.ceil(cy + radius));
+      y++
+    ) {
+      for (
+        let x = Math.max(2, Math.floor(cx - radius));
+        x <= Math.min(width - 3, Math.ceil(cx + radius));
+        x++
+      ) {
+        const dx = x - cx;
+        const dy = y - cy;
+        if (dx * dx + dy * dy <= r2) {
+          tiles[y * width + x] = 0;
+        }
+      }
+    }
+  };
+
+  const carveCorridor = (x1: number, y1: number, x2: number, y2: number, halfWidth = 1.6) => {
+    const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) * 2;
+    for (let i = 0; i <= steps; i++) {
+      const t = steps === 0 ? 0 : i / steps;
+      const cx = x1 + (x2 - x1) * t + (rng() - 0.5) * 0.8;
+      const cy = y1 + (y2 - y1) * t + (rng() - 0.5) * 0.8;
+      carveDisk(cx, cy, halfWidth);
+    }
+  };
+
+  // Create entrance chamber + 5-7 organic rooms
+  const roomCount = 6 + Math.min(3, Math.floor(depth / 2));
+  const rooms: Array<{ x: number; y: number; r: number }> = [];
+
+  const spawnX = 7;
+  const spawnY = Math.floor(height / 2);
+  rooms.push({ x: spawnX, y: spawnY, r: 3.4 });
+  carveDisk(spawnX, spawnY, 3.4);
+
+  for (let i = 1; i < roomCount; i++) {
+    const rx = Math.floor(11 + rng() * (width - 17));
+    const ry = Math.floor(5 + rng() * (height - 10));
+    const rr = 2.6 + rng() * 2.2;
+    rooms.push({ x: rx, y: ry, r: rr });
+    carveDisk(rx, ry, rr);
+  }
+
+  for (let i = 1; i < rooms.length; i++) {
+    const prev = rooms[i - 1];
+    const curr = rooms[i];
+    carveCorridor(prev.x, prev.y, curr.x, curr.y, 1.55);
+  }
+  if (rooms.length >= 4) {
+    carveCorridor(rooms[1].x, rooms[1].y, rooms[rooms.length - 1].x, rooms[rooms.length - 1].y, 1.45);
+  }
+
+  // Guarantee a clean >= 3x3 open spawn area around (spawnX, spawnY)
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const tx = spawnX + dx;
+      const ty = spawnY + dy;
+      if (tx >= 2 && tx < width - 2 && ty >= 2 && ty < height - 2) {
+        tiles[ty * width + tx] = 0;
+      }
+    }
+  }
+
+  // Place exit ladder to surface 1 tile above spawn
+  const exitLadderX = spawnX;
+  const exitLadderY = spawnY - 1;
+  tiles[exitLadderY * width + exitLadderX] = 2;
+
+  // BFS from spawn to find farthest reachable floor tile for stairs down
+  const dist = new Int16Array(width * height).fill(-1);
+  const queue: number[] = [];
+  const startIdx = spawnY * width + spawnX;
+  dist[startIdx] = 0;
+  queue.push(startIdx);
+
+  let farthestIdx = startIdx;
+  let maxDist = 0;
+  let head = 0;
+  const dirs = [1, -1, width, -width];
+  while (head < queue.length) {
+    const cur = queue[head++];
+    const d = dist[cur];
+    if (d > maxDist) {
+      maxDist = d;
+      farthestIdx = cur;
+    }
+    for (const delta of dirs) {
+      const next = cur + delta;
+      if (next >= 0 && next < width * height && tiles[next] === 0 && dist[next] === -1) {
+        dist[next] = d + 1;
+        queue.push(next);
+      }
+    }
+  }
+
+  const ladderDownX = farthestIdx % width;
+  const ladderDownY = Math.floor(farthestIdx / width);
+  if (depth < MAX_CAVE_DEPTH) {
+    tiles[farthestIdx] = 3;
+  }
+
+  const floorCandidates: Array<{ tx: number; ty: number; d: number; wallNeighbors: number }> = [];
+  for (let y = 2; y < height - 2; y++) {
+    for (let x = 2; x < width - 2; x++) {
+      const idx = y * width + x;
+      if (tiles[idx] !== 0) continue;
+      const d = dist[idx];
+      if (d < 4) continue;
+      if (Math.hypot(x - ladderDownX, y - ladderDownY) < 2.2) continue;
+
+      let wallNeighbors = 0;
+      if (tiles[(y - 1) * width + x] === 1) wallNeighbors++;
+      if (tiles[(y + 1) * width + x] === 1) wallNeighbors++;
+      if (tiles[y * width + (x - 1)] === 1) wallNeighbors++;
+      if (tiles[y * width + (x + 1)] === 1) wallNeighbors++;
+
+      floorCandidates.push({ tx: x, ty: y, d, wallNeighbors });
+    }
+  }
+
+  for (let i = floorCandidates.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [floorCandidates[i], floorCandidates[j]] = [floorCandidates[j], floorCandidates[i]];
+  }
+
+  const oreSpots = floorCandidates
+    .filter((c) => c.d >= 6 && c.wallNeighbors >= 1 && c.wallNeighbors <= 2)
+    .concat(floorCandidates.filter((c) => c.d >= 6 && c.wallNeighbors === 0))
+    .concat(floorCandidates.filter((c) => c.d < 6));
+
+  const levelInRegion = getLevelInRegion(depth);
+  const rockTarget =
+    biome.minRocks + Math.floor(rng() * (biome.maxRocks - biome.minRocks + 1));
+
+  const buildRockLoot = (
+    depthRatio: number,
+  ): { drops: OreDropEntry[]; tierRequired: number; maxHp: number } => {
+    const pool = [...biome.ores];
+    const picked: OreId[] = [];
+
+    // Include signature regional ore reliably (higher weight deeper in the region/level)
+    const sigChance = Math.min(0.95, 0.55 + (levelInRegion - 1) * 0.08 + depthRatio * 0.15);
+    if (pool.length > 0 && rng() < sigChance) {
+      picked.push(pool[0]);
+    }
+
+    // Add 1-2 additional distinct ores so every rock yields a mixture
+    const desiredTypes = pool.length >= 3 && rng() < 0.45 ? 3 : Math.min(2, pool.length);
+    const remaining = pool.filter((id) => !picked.includes(id));
+    for (let i = remaining.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [remaining[i], remaining[j]] = [remaining[j], remaining[i]];
+    }
+    while (picked.length < desiredTypes && remaining.length > 0) {
+      picked.push(remaining.shift()!);
+    }
+    if (picked.length === 0 && pool.length > 0) {
+      picked.push(pool[0]);
+    }
+
+    const totalAmount = 4 + Math.floor(rng() * 3); // 4 to 6 mixed ores per rare rock
+    const counts = new Map<OreId, number>();
+    for (const id of picked) {
+      counts.set(id, 1);
+    }
+    let leftover = Math.max(0, totalAmount - picked.length);
+    while (leftover > 0) {
+      const idx =
+        rng() < 0.45 + (levelInRegion - 1) * 0.05
+          ? 0
+          : Math.floor(rng() * picked.length);
+      const chosen = picked[idx];
+      counts.set(chosen, (counts.get(chosen) ?? 0) + 1);
+      leftover -= 1;
+    }
+
+    const drops: OreDropEntry[] = [];
+    let tierRequired = 1;
+    let hpSum = 0;
+    for (const [oreId, amount] of counts.entries()) {
+      drops.push({ oreId, amount });
+      const def = ORES[oreId];
+      if (def.tierRequired > tierRequired) {
+        tierRequired = def.tierRequired;
+      }
+      hpSum += def.maxHp;
+    }
+
+    const avgHp = hpSum / Math.max(1, drops.length);
+    const levelHpMult = 1 + (levelInRegion - 1) * 0.07;
+    const maxHp = Math.max(24, Math.round(avgHp * levelHpMult));
+
+    // Frequently include 1-2 Coal fuel nuggets inside boulders for Furnace alloy smelting
+    if (rng() < 0.65) {
+      drops.push({ oreId: 'coal', amount: rng() < 0.35 ? 2 : 1 });
+    }
+
+    return { drops, tierRequired, maxHp };
+  };
+
+  const ores: OreNode[] = [];
+  const occupied = new Set<number>();
+  occupied.add(exitLadderY * width + exitLadderX);
+  occupied.add(ladderDownY * width + ladderDownX);
+  occupied.add(spawnY * width + spawnX);
+
+  const isNarrowChoke = (tx: number, ty: number) => {
+    const hOpen =
+      tiles[ty * width + (tx - 1)] === 0 && tiles[ty * width + (tx + 1)] === 0;
+    const vOpen =
+      tiles[(ty - 1) * width + tx] === 0 && tiles[(ty + 1) * width + tx] === 0;
+    if (
+      hOpen &&
+      !vOpen &&
+      tiles[(ty - 1) * width + tx] === 1 &&
+      tiles[(ty + 1) * width + tx] === 1
+    ) {
+      return true;
+    }
+    if (
+      vOpen &&
+      !hOpen &&
+      tiles[ty * width + (tx - 1)] === 1 &&
+      tiles[ty * width + (tx + 1)] === 1
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  let nextOreId = 1;
+  // Pass 1: scatter rocks far apart (>= 6 tiles), Pass 2: fallback spacing if cramped seed
+  for (const minSpacing of [6.0, 2.5]) {
+    for (const spot of oreSpots) {
+      if (ores.length >= rockTarget) break;
+      const key = spot.ty * width + spot.tx;
+      if (occupied.has(key)) continue;
+      if (isNarrowChoke(spot.tx, spot.ty)) continue;
+      if (ores.some((o) => Math.hypot(o.tx - spot.tx, o.ty - spot.ty) < minSpacing)) {
+        continue;
+      }
+
+      const depthRatio = maxDist > 0 ? spot.d / maxDist : 0.5;
+      const loot = buildRockLoot(depthRatio);
+      const gemDrop: GemType | null =
+        rng() < 0.32 ? GEM_ORDER[Math.floor(rng() * GEM_ORDER.length)] : null;
+
+      occupied.add(key);
+      ores.push({
+        id: nextOreId++,
+        tx: spot.tx,
+        ty: spot.ty,
+        x: spot.tx * TILE_SIZE + TILE_SIZE / 2,
+        y: spot.ty * TILE_SIZE + TILE_SIZE / 2,
+        hp: loot.maxHp,
+        maxHp: loot.maxHp,
+        tierRequired: loot.tierRequired,
+        drops: loot.drops,
+        gemDrop,
+        hitFlashTimer: 0,
+        shakeTimer: 0,
+      });
+    }
+  }
+
+  const enemies: Enemy[] = [];
+  let nextEnemyId = 1;
+  const enemySpots = floorCandidates.filter((c) => c.d >= 7 && !occupied.has(c.ty * width + c.tx));
+  const levelIdx = (levelInRegion - 1) % LEVELS_PER_REGION;
+  const hpScale = 1 + levelIdx * 0.12 + Math.max(0, depth - 1) * 0.02;
+  const dmgScale = 1 + levelIdx * 0.07 + Math.max(0, depth - 1) * 0.01;
+
+  for (const spot of enemySpots) {
+    if (enemies.length >= biome.enemyBudget) break;
+    const kind: EnemyKind = biome.enemies[Math.floor(rng() * biome.enemies.length)];
+    const cfg = ENEMY_CONFIGS[kind];
+    const scaledHp = Math.round(cfg.maxHp * hpScale);
+    const scaledDmg = Math.round(cfg.damage * dmgScale);
+
+    occupied.add(spot.ty * width + spot.tx);
+    enemies.push({
+      id: nextEnemyId++,
+      kind,
+      name: cfg.name,
+      policy: cfg.policy,
+      x: spot.tx * TILE_SIZE + TILE_SIZE / 2,
+      y: spot.ty * TILE_SIZE + TILE_SIZE / 2,
+      vx: 0,
+      vy: 0,
+      radius: cfg.radius,
+      hp: scaledHp,
+      maxHp: scaledHp,
+      damage: scaledDmg,
+      speed: cfg.speed,
+      state: 'idle',
+      stateTimer: 0.3 + rng() * 0.7,
+      hitFlashTimer: 0,
+      facing: rng() < 0.5 ? -1 : 1,
+      dirX: 1,
+      dirY: 0,
+      orbitAngle: rng() * Math.PI * 2,
+      koTimer: 0,
+      hasToken: false,
+    });
+  }
+
+  return {
+    grid: {
+      depth,
+      width,
+      height,
+      tiles,
+      spawnX,
+      spawnY,
+      ladderDownX,
+      ladderDownY,
+    },
+    ores,
+    enemies,
+  };
+}

@@ -1,0 +1,385 @@
+import { useEffect, useRef, useState } from 'react';
+import { ForgeModal } from './components/ForgeModal';
+import { FurnaceModal } from './components/FurnaceModal';
+import { GameHud } from './components/GameHud';
+import { GameOverModal } from './components/GameOverModal';
+import { GemForgeModal } from './components/GemForgeModal';
+import { PauseModal } from './components/PauseModal';
+import { SettingsModal } from './components/SettingsModal';
+import { TitleScreen } from './components/TitleScreen';
+import { TouchControls } from './components/TouchControls';
+import {
+  EMPTY_INVENTORY,
+  STARTER_ARMOR,
+  STARTER_PICKAXE,
+  STARTER_WEAPON,
+} from './game/data';
+import { detectTouchMobileDevice } from './game/device';
+import { GameEngine } from './game/engine';
+import type {
+  CrucibleIngredient,
+  ForgedAlloy,
+  ForgedGearItem,
+  HudSnapshot,
+  OreId,
+  ToolSlot,
+} from './game/types';
+
+const INITIAL_HUD: HudSnapshot = {
+  phase: 'title',
+  zone: 'surface',
+  depth: 1,
+  biomeName: 'Garden Smithy',
+  hp: 100,
+  maxHp: 100,
+  activeTool: 'pickaxe',
+  weapon: { ...STARTER_WEAPON },
+  pickaxe: { ...STARTER_PICKAXE },
+  armor: { ...STARTER_ARMOR },
+  stash: EMPTY_INVENTORY(),
+  satchel: EMPTY_INVENTORY(),
+  alloys: [],
+  essences: 0,
+  satchelEssences: 0,
+  gems: [],
+  satchelGems: [],
+  forgeOpen: false,
+  furnaceOpen: false,
+  gemModalOpen: false,
+  settingsOpen: false,
+  settings: {
+    screenShake: true,
+    soundEnabled: true,
+    autoGodHit: false,
+  },
+  muted: false,
+  prompt: null,
+  toastText: null,
+  lastDeathLostOres: 0,
+  stats: {
+    maxDepthReached: 1,
+    oresMined: 0,
+    monstersDefeated: 0,
+    itemsForged: 0,
+    alloysSmelted: 0,
+    essencesCollected: 0,
+    gemsFound: 0,
+  },
+};
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [hasSave, setHasSave] = useState(false);
+  const [isTouchDevice, setIsTouchDevice] = useState(() => detectTouchMobileDevice());
+
+  useEffect(() => {
+    const syncDevice = () => setIsTouchDevice(detectTouchMobileDevice());
+    syncDevice();
+    const mql = window.matchMedia?.('(pointer: coarse)');
+    mql?.addEventListener?.('change', syncDevice);
+    return () => {
+      mql?.removeEventListener?.('change', syncDevice);
+    };
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const engine = new GameEngine(canvas, (snapshot) => {
+      setHud(snapshot);
+    });
+    engineRef.current = engine;
+    setHasSave(engine.hasSavedProgress());
+    engine.startLoop();
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      engine.startGame(false);
+    }
+
+    return () => {
+      engine.destroy();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const handleContinue = () => {
+    engineRef.current?.startGame(false);
+  };
+
+  const handleNewGame = () => {
+    engineRef.current?.startGame(true);
+    setHasSave(false);
+  };
+
+  const handleSelectTool = (tool: ToolSlot) => {
+    engineRef.current?.setActiveTool(tool);
+  };
+
+  const handleInteract = () => {
+    engineRef.current?.interact();
+  };
+
+  const handleRopeHome = () => {
+    engineRef.current?.triggerRopeHome();
+  };
+
+  const handleOpenForge = () => {
+    engineRef.current?.setForgeOpen(true);
+  };
+
+  const handleCloseForge = () => {
+    engineRef.current?.setForgeOpen(false);
+  };
+
+  const handleOpenFurnace = () => {
+    engineRef.current?.setFurnaceOpen(true);
+  };
+
+  const handleCloseFurnace = () => {
+    engineRef.current?.setFurnaceOpen(false);
+  };
+
+  const handleOpenGems = () => {
+    engineRef.current?.setGemModalOpen(true);
+  };
+
+  const handleCloseGems = () => {
+    engineRef.current?.setGemModalOpen(false);
+  };
+
+  const handleUpgradeBagGem = (gemId: string) => {
+    if (engineRef.current?.upgradeBagGem(gemId)) {
+      setHasSave(true);
+    }
+  };
+
+  const handleUpgradeWeaponGem = () => {
+    if (engineRef.current?.upgradeWeaponGem()) {
+      setHasSave(true);
+    }
+  };
+
+  const handleFuseGem = (gemId: string) => {
+    if (engineRef.current?.fuseGem(gemId)) {
+      setHasSave(true);
+    }
+  };
+
+  const handleEvolveBagGem = (gemId: string) => {
+    if (engineRef.current?.evolveBagGem(gemId)) {
+      setHasSave(true);
+    }
+  };
+
+  const handleEvolveWeaponGem = () => {
+    if (engineRef.current?.evolveWeaponGem()) {
+      setHasSave(true);
+    }
+  };
+
+  const handleSmeltAlloy = (selectedOres: OreId[]): ForgedAlloy | null => {
+    const alloy = engineRef.current?.smeltAlloyAtFurnace(selectedOres) ?? null;
+    if (alloy) setHasSave(true);
+    return alloy;
+  };
+
+  const handleStartForge = (ingredients: CrucibleIngredient[]) => {
+    const ok = engineRef.current?.startForgeSession(ingredients) ?? false;
+    if (ok) setHasSave(true);
+    return ok;
+  };
+
+  const handleCompleteForge = (item: ForgedGearItem) => {
+    engineRef.current?.recordForgeComplete(item, false);
+    setHasSave(true);
+  };
+
+  const handleEquipForged = (item: ForgedGearItem) => {
+    engineRef.current?.equipForgedItem(item, true);
+    setHasSave(true);
+  };
+
+  const handleToggleMute = () => {
+    engineRef.current?.toggleMute();
+  };
+
+  const handlePause = () => {
+    engineRef.current?.setPaused(true);
+  };
+
+  const handleResume = () => {
+    engineRef.current?.setPaused(false);
+  };
+
+  const handleTitle = () => {
+    setHasSave(engineRef.current?.hasSavedProgress() ?? false);
+    engineRef.current?.returnToTitle();
+  };
+
+  const handleWakeAtHearth = () => {
+    engineRef.current?.wakeAtHearth();
+  };
+
+  const handleOpenSettings = () => {
+    engineRef.current?.setSettingsOpen(true);
+  };
+
+  const handleCloseSettings = () => {
+    engineRef.current?.setSettingsOpen(false);
+  };
+
+  const handleToggleScreenShake = (enabled: boolean) => {
+    engineRef.current?.setScreenShake(enabled);
+  };
+
+  const handleToggleSound = (enabled: boolean) => {
+    engineRef.current?.setSoundEnabled(enabled);
+  };
+
+  const handleToggleAutoGodHit = (enabled: boolean) => {
+    engineRef.current?.setAutoGodHit(enabled);
+  };
+
+  const handleRedeemCode = (code: string) => {
+    const res = engineRef.current?.redeemCode(code) ?? {
+      ok: false,
+      code: '',
+      nextStash: hud.stash,
+      nextSettings: hud.settings,
+      message: 'Engine not ready.',
+    };
+    if (res.ok) {
+      setHasSave(engineRef.current?.hasSavedProgress() ?? false);
+    }
+    return res;
+  };
+
+  const handleTouchMove = (x: number, y: number) => {
+    engineRef.current?.setTouchMove(x, y);
+  };
+
+  const handleTouchAttackHeld = (held: boolean) => {
+    engineRef.current?.setTouchAttackHeld(held);
+  };
+
+  return (
+    <main className="relative w-full h-full overflow-hidden bg-[#120e14]">
+      <canvas
+        ref={canvasRef}
+        tabIndex={0}
+        data-testid="game-canvas"
+        aria-label="Hearth and Hollow 2D pixel game canvas"
+        className="block w-full h-full pixel-canvas outline-none cursor-crosshair touch-none"
+      />
+
+      {hud.phase === 'title' && (
+        <TitleScreen
+          hasSavedProgress={hasSave}
+          maxDepthReached={hud.stats.maxDepthReached}
+          isTouchDevice={isTouchDevice}
+          onContinue={handleContinue}
+          onNewGame={handleNewGame}
+          onOpenSettings={handleOpenSettings}
+        />
+      )}
+
+      {hud.phase === 'playing' && (
+        <GameHud
+          hud={hud}
+          isTouchDevice={isTouchDevice}
+          onSelectTool={handleSelectTool}
+          onInteract={handleInteract}
+          onRopeHome={handleRopeHome}
+          onOpenForge={handleOpenForge}
+          onOpenFurnace={handleOpenFurnace}
+          onOpenGems={handleOpenGems}
+          onOpenSettings={handleOpenSettings}
+          onToggleMute={handleToggleMute}
+          onPause={handlePause}
+        />
+      )}
+
+      {hud.phase === 'playing' &&
+        !hud.forgeOpen &&
+        !hud.furnaceOpen &&
+        !hud.gemModalOpen &&
+        !hud.settingsOpen &&
+        isTouchDevice && (
+        <TouchControls
+          hud={hud}
+          onMove={handleTouchMove}
+          onAttackHeld={handleTouchAttackHeld}
+          onSelectTool={handleSelectTool}
+          onInteract={handleInteract}
+          onRopeHome={handleRopeHome}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.furnaceOpen && (
+        <FurnaceModal
+          hud={hud}
+          onSmeltAlloy={handleSmeltAlloy}
+          onSwitchToAnvil={handleOpenForge}
+          onClose={handleCloseFurnace}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.gemModalOpen && (
+        <GemForgeModal
+          hud={hud}
+          onUpgradeBagGem={handleUpgradeBagGem}
+          onUpgradeWeaponGem={handleUpgradeWeaponGem}
+          onEvolveBagGem={handleEvolveBagGem}
+          onEvolveWeaponGem={handleEvolveWeaponGem}
+          onFuseGem={handleFuseGem}
+          onSwitchToAnvil={handleOpenForge}
+          onClose={handleCloseGems}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.forgeOpen && (
+        <ForgeModal
+          hud={hud}
+          onStartForge={handleStartForge}
+          onCompleteForge={handleCompleteForge}
+          onEquipItem={handleEquipForged}
+          onSwitchToFurnace={handleOpenFurnace}
+          onSwitchToGems={handleOpenGems}
+          onClose={handleCloseForge}
+        />
+      )}
+
+      {hud.phase === 'paused' && (
+        <PauseModal
+          onResume={handleResume}
+          onOpenSettings={handleOpenSettings}
+          onRestart={handleNewGame}
+          onTitle={handleTitle}
+        />
+      )}
+
+      {hud.phase === 'gameover' && (
+        <GameOverModal
+          hud={hud}
+          onWakeAtHearth={handleWakeAtHearth}
+          onNewRun={handleNewGame}
+        />
+      )}
+
+      {hud.settingsOpen && (
+        <SettingsModal
+          settings={hud.settings}
+          onToggleScreenShake={handleToggleScreenShake}
+          onToggleSound={handleToggleSound}
+          onToggleAutoGodHit={handleToggleAutoGodHit}
+          onRedeemCode={handleRedeemCode}
+          onClose={handleCloseSettings}
+        />
+      )}
+    </main>
+  );
+}

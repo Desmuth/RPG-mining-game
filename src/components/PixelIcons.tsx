@@ -36,14 +36,18 @@ export function SwordIcon({
 }) {
   return (
     <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      {/* Tapered blade with sharp point, crossguard & grip */}
       <path
-        d="M19 3l-9 9-2-2-2 2 2 2-4 4 2 2 4-4 2 2 2-2-2-2 9-9V3h-2z"
+        d="M21 3l-4.5 1.2L9 11.7l-1.8-1.8-1.6 1.6 1.9 1.9-3.5 3.5 2.1 2.1 3.5-3.5 1.9 1.9 1.6-1.6-1.8-1.8 7.5-7.5L21 3z"
         fill={color}
         stroke="#120d10"
-        strokeWidth="1.6"
+        strokeWidth="1.5"
         strokeLinejoin="round"
       />
-      <path d="M18 4l-7 7" stroke={accent} strokeWidth="1.6" strokeLinecap="round" />
+      {/* Metallic edge bevel up to the sharp point */}
+      <path d="M19.8 4.2L10.5 13.5" stroke={accent} strokeWidth="1.4" strokeLinecap="round" />
+      {/* Glint star near blade point */}
+      <path d="M17.5 3.5v3M16 5h3" stroke="#ffffff" strokeWidth="1.2" strokeLinecap="round" />
     </svg>
   );
 }

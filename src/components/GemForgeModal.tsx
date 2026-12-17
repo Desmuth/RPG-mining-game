@@ -1,13 +1,17 @@
 import React, { useEffect } from 'react';
-import { Hammer, Sparkles, X } from 'lucide-react';
+import { Hammer, Lock, Sparkles, X } from 'lucide-react';
 import { GEMS, GEM_ORDER, MAX_GEM_LEVEL } from '../game/data';
 import {
   GEM_EVOLVE_COST,
+  GEM_SYSTEM_UNLOCK_DEPTH,
   canEvolveGem,
   canUpgradeGem,
+  canUpgradeWeaponInfusedGem,
+  countMatchingGemsInBag,
   getGemDisplayName,
   getGemElementalDamage,
   getGemUpgradeCost,
+  isGemSystemUnlocked,
 } from '../game/logic';
 import type { HudSnapshot } from '../game/types';
 import { ElementGemIcon, EssenceOrbIcon, SwordIcon } from './PixelIcons';
@@ -45,6 +49,7 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [onClose]);
 
+  const gemsUnlocked = isGemSystemUnlocked(hud.stats.maxDepthReached);
   const weapon = hud.weapon;
   const infused = weapon.infusedGem;
   const infusedDef = infused ? GEMS[infused.type] : null;
@@ -52,8 +57,12 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
   const infusedName = infused ? getGemDisplayName(infused) : '';
   const infusedDmg = infused ? getGemElementalDamage(infused) : 0;
   const infusedUpgradeCost = infused ? getGemUpgradeCost(infused.level) : 0;
-  const canUpgradeInfused = infused ? canUpgradeGem(infused, hud.essences) : false;
-  const canEvolveInfused = infused ? canEvolveGem(infused, hud.essences) : false;
+  const infusedBagMatchCount =
+    infused && !infusedEvolved ? countMatchingGemsInBag(hud.gems, infused.type, infused.level) : 0;
+  const canUpgradeInfused =
+    gemsUnlocked && canUpgradeWeaponInfusedGem(weapon, hud.gems, hud.essences);
+  const canEvolveInfused =
+    gemsUnlocked && infused ? canEvolveGem(infused, hud.essences) : false;
 
   return (
     <div
@@ -68,14 +77,18 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
         <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[#4d3f39]">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 bg-[#23152e] border border-[#c084fc] flex items-center justify-center shrink-0">
-              <Sparkles className="w-5 h-5 text-[#e9d5ff]" />
+              {gemsUnlocked ? (
+                <Sparkles className="w-5 h-5 text-[#e9d5ff]" />
+              ) : (
+                <Lock className="w-5 h-5 text-[#c084fc]" />
+              )}
             </div>
             <div className="min-w-0">
               <h2 id="gem-forge-title" className="font-pixel text-lg sm:text-xl text-[#e9d5ff]">
                 Gem Infusion Pedestal
               </h2>
               <p className="text-xs text-[#b9afa5] mt-0.5 truncate">
-                Level gems to Lv.5 with Essences, evolve them into Omega/Alpha/Delta/Gamma forms, and fuse onto your Sword.
+                Merge 2 identical gems + Essences to level up, evolve Lv.5 gems, and fuse onto your Sword.
               </p>
             </div>
           </div>
@@ -102,6 +115,25 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
           </div>
         </div>
 
+        {/* Depth 15 Progression Lock Banner */}
+        {!gemsUnlocked && (
+          <div
+            data-testid="gem-depth-lock-banner"
+            className="mx-4 sm:mx-5 mt-4 p-3 border border-[#c084fc]/70 bg-[#22152c] flex items-center gap-3 text-xs text-[#f3e8ff]"
+          >
+            <Lock className="w-4 h-4 text-[#e9d5ff] shrink-0" />
+            <div>
+              <span className="font-pixel text-[11px] uppercase tracking-wider text-[#fde047] mr-2">
+                Locked Until Depth {GEM_SYSTEM_UNLOCK_DEPTH}
+              </span>
+              <span className="text-[#e9d5ff]">
+                Reach Depth {GEM_SYSTEM_UNLOCK_DEPTH} (Deepest reached: D{hud.stats.maxDepthReached})
+                to unlock Gem Merging, Evolution, and Sword Infusion. Gems you find stay safely in your chest.
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Body */}
         <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Left Column: Equipped Weapon + Elemental Reference */}
@@ -115,7 +147,7 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                     Monster Essences
                   </div>
                   <div className="text-xs text-[#b9afa5]">
-                    Dropped by cave monsters
+                    Rarely dropped by monsters &amp; bosses
                   </div>
                 </div>
               </div>
@@ -145,7 +177,11 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                   <div className="text-xs font-mono-num text-[#b9afa5]">
                     {weapon.damage} Base DMG
                     {infusedDmg > 0 && infusedDef ? (
-                      <span style={{ color: infusedEvolved ? infusedDef.evolvedColor : infusedDef.color }}>
+                      <span
+                        style={{
+                          color: infusedEvolved ? infusedDef.evolvedColor : infusedDef.color,
+                        }}
+                      >
                         {' '}
                         + {infusedDmg} {infusedDef.elementLabel}
                       </span>
@@ -167,7 +203,9 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <ElementGemIcon
                         color={infusedEvolved ? infusedDef.evolvedColor : infusedDef.color}
-                        highlight={infusedEvolved ? infusedDef.evolvedHighlight : infusedDef.highlight}
+                        highlight={
+                          infusedEvolved ? infusedDef.evolvedHighlight : infusedDef.highlight
+                        }
                         evolved={infusedEvolved}
                         className="w-6 h-6 shrink-0"
                       />
@@ -178,7 +216,9 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                         </div>
                         <div
                           className="text-[11px] font-mono-num"
-                          style={{ color: infusedEvolved ? infusedDef.evolvedColor : infusedDef.color }}
+                          style={{
+                            color: infusedEvolved ? infusedDef.evolvedColor : infusedDef.color,
+                          }}
                         >
                           +{infusedDmg} {infusedDef.elementLabel} DMG ·{' '}
                           {infusedEvolved ? infusedDef.evolvedEffectText : infusedDef.effectText}
@@ -206,7 +246,9 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                           : 'bg-[#19141d] text-[#6c625b] border-[#3a302c] cursor-not-allowed'
                       }`}
                     >
-                      Evolve to {infusedDef.evolvedName} ({GEM_EVOLVE_COST} Ess)
+                      {!gemsUnlocked
+                        ? `Evolve Locked (Depth ${GEM_SYSTEM_UNLOCK_DEPTH})`
+                        : `Evolve to ${infusedDef.evolvedName} (${GEM_EVOLVE_COST} Ess)`}
                     </button>
                   ) : (
                     <button
@@ -220,7 +262,11 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                           : 'bg-[#19141d] text-[#6c625b] border-[#3a302c] cursor-not-allowed'
                       }`}
                     >
-                      Upgrade Fused Gem to Lv.{infused.level + 1} ({infusedUpgradeCost} Essence)
+                      {!gemsUnlocked
+                        ? `Merge Locked (Depth ${GEM_SYSTEM_UNLOCK_DEPTH})`
+                        : infusedBagMatchCount < 1
+                          ? `Need 1× Lv.${infused.level} ${infusedDef.name} in Bag + ${infusedUpgradeCost} Ess`
+                          : `Merge Bag Lv.${infused.level} → Lv.${infused.level + 1} (${infusedUpgradeCost} Ess)`}
                     </button>
                   )}
                 </div>
@@ -229,7 +275,9 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                   data-testid="weapon-no-gem"
                   className="p-3 border border-dashed border-[#4d3f39] bg-[#141016] text-xs text-[#8f857c]"
                 >
-                  No elemental gem fused yet. Pick a gem from your Gem Bag on the right to fuse it onto this sword.
+                  {gemsUnlocked
+                    ? 'No elemental gem fused yet. Pick a gem from your Gem Bag on the right to fuse it onto this sword.'
+                    : `No elemental gem fused yet. Reach Depth ${GEM_SYSTEM_UNLOCK_DEPTH} to fuse gems onto your sword.`}
                 </div>
               )}
             </div>
@@ -275,7 +323,7 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                 Gem Bag ({hud.gems.length})
               </span>
               <span className="text-[11px] text-[#9c9188]">
-                Swapping returns the previous gem
+                Merge 2 identical gems + Ess · Equipping new sword keeps old gem
               </span>
             </div>
 
@@ -286,8 +334,8 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
               >
                 <p className="font-pixel text-xs text-[#d6cec4]">No Loose Gems in Chest</p>
                 <p className="text-xs text-[#8f857c] mt-2 max-w-sm leading-relaxed">
-                  Break rare ore rocks in the cave to occasionally discover Lv.1 Ruby, Sapphire,
-                  Emerald, or Topaz gems, and defeat monsters for Essences!
+                  Defeat Cave Bosses (guaranteed gem on your first clear of each boss floor!) and
+                  crack deep ore rocks to collect Lv.1 Ruby, Sapphire, Emerald, and Topaz gems.
                 </p>
               </div>
             ) : (
@@ -301,8 +349,11 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                   const displayName = getGemDisplayName(gem);
                   const dmg = getGemElementalDamage(gem);
                   const cost = getGemUpgradeCost(gem.level);
-                  const canLevel = canUpgradeGem(gem, hud.essences);
-                  const canEvolve = canEvolveGem(gem, hud.essences);
+                  const sameTierCount = !isEvolved
+                    ? countMatchingGemsInBag(hud.gems, gem.type, gem.level)
+                    : 1;
+                  const canLevel = gemsUnlocked && canUpgradeGem(hud.gems, gem.id, hud.essences);
+                  const canEvolve = gemsUnlocked && canEvolveGem(gem, hud.essences);
                   const isMax = gem.level >= MAX_GEM_LEVEL;
                   return (
                     <div
@@ -362,7 +413,9 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                                 : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
                             }`}
                           >
-                            Evolve ({GEM_EVOLVE_COST} Ess)
+                            {!gemsUnlocked
+                              ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
+                              : `Evolve (${GEM_EVOLVE_COST} Ess)`}
                           </button>
                         ) : (
                           <button
@@ -376,16 +429,29 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                                 : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
                             }`}
                           >
-                            Lv.{gem.level + 1} ({cost} Ess)
+                            {!gemsUnlocked
+                              ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
+                              : sameTierCount < 2
+                                ? `Need 2× Lv.${gem.level} (${sameTierCount}/2) + ${cost} Ess`
+                                : `Merge 2 → Lv.${gem.level + 1} (${cost} Ess)`}
                           </button>
                         )}
                         <button
                           type="button"
                           data-testid={`fuse-gem-${gem.id}`}
+                          disabled={!gemsUnlocked}
                           onClick={() => onFuseGem(gem.id)}
-                          className="px-3 py-1.5 font-pixel text-[10px] font-bold bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] border border-[#fef3c7] cursor-pointer"
+                          className={`px-3 py-1.5 font-pixel text-[10px] font-bold border ${
+                            gemsUnlocked
+                              ? 'bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] border-[#fef3c7] cursor-pointer'
+                              : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
+                          }`}
                         >
-                          {infused ? 'Swap onto Sword' : 'Fuse onto Sword'}
+                          {!gemsUnlocked
+                            ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
+                            : infused
+                              ? 'Swap onto Sword'
+                              : 'Fuse onto Sword'}
                         </button>
                       </div>
                     </div>

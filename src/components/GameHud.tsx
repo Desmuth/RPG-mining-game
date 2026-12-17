@@ -1,7 +1,14 @@
 import React from 'react';
-import { Volume2, VolumeX, Pause, Settings } from 'lucide-react';
+import { Volume2, VolumeX, Pause, Settings, Lock } from 'lucide-react';
 import { GEMS, LEVELS_PER_REGION, ORES, ORE_ORDER, getLevelInRegion } from '../game/data';
-import { getGemElementalDamage, getPickaxeOreDropRateBonus } from '../game/logic';
+import {
+  FURNACE_UNLOCK_DEPTH,
+  GEM_SYSTEM_UNLOCK_DEPTH,
+  getGemElementalDamage,
+  getPickaxeOreDropRateBonus,
+  isFurnaceUnlocked,
+  isGemSystemUnlocked,
+} from '../game/logic';
 import type { HudSnapshot, ToolSlot } from '../game/types';
 import {
   AlloyIngotIcon,
@@ -52,6 +59,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   const weaponGem = weapon.infusedGem ? GEMS[weapon.infusedGem.type] : null;
   const weaponElemDmg = weapon.infusedGem ? getGemElementalDamage(weapon.infusedGem) : 0;
   const pickDropBonusPct = Math.round(getPickaxeOreDropRateBonus(pickaxe) * 100);
+  const furnaceUnlocked = isFurnaceUnlocked(hud.stats.maxDepthReached);
+  const gemSystemUnlocked = isGemSystemUnlocked(hud.stats.maxDepthReached);
 
   const oreStrip = (
     <div
@@ -183,25 +192,45 @@ export const GameHud: React.FC<GameHudProps> = ({
                 type="button"
                 data-testid="hud-gems-btn"
                 tabIndex={-1}
+                title={
+                  gemSystemUnlocked
+                    ? 'Open Gem Infusion Pedestal'
+                    : `View Gem Bag (Merging & Infusion unlock at Depth ${GEM_SYSTEM_UNLOCK_DEPTH})`
+                }
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onOpenGems();
                 }}
-                className="hearth-panel px-2.5 py-2 sm:px-3 text-[11px] sm:text-xs font-pixel text-[#e9d5ff] hover:border-[#c084fc] transition-colors cursor-pointer whitespace-nowrap"
+                className={`hearth-panel px-2.5 py-2 sm:px-3 text-[11px] sm:text-xs font-pixel transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                  gemSystemUnlocked
+                    ? 'text-[#e9d5ff] hover:border-[#c084fc]'
+                    : 'text-[#a78bfa]/75 hover:border-[#c084fc]/60'
+                }`}
               >
-                Gems
+                {!gemSystemUnlocked && <Lock className="w-3 h-3 shrink-0" />}
+                <span>Gems{gemSystemUnlocked ? '' : ` · D${GEM_SYSTEM_UNLOCK_DEPTH}`}</span>
               </button>
               <button
                 type="button"
                 data-testid="hud-furnace-btn"
                 tabIndex={-1}
+                title={
+                  furnaceUnlocked
+                    ? 'Open Alloy Furnace'
+                    : `Alloy Furnace unlocks at Depth ${FURNACE_UNLOCK_DEPTH}`
+                }
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onOpenFurnace();
                 }}
-                className="hearth-panel px-2.5 py-2 sm:px-3 text-[11px] sm:text-xs font-pixel text-[#fdba74] hover:border-[#fb923c] transition-colors cursor-pointer whitespace-nowrap"
+                className={`hearth-panel px-2.5 py-2 sm:px-3 text-[11px] sm:text-xs font-pixel transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                  furnaceUnlocked
+                    ? 'text-[#fdba74] hover:border-[#fb923c]'
+                    : 'text-[#9c9188] opacity-75'
+                }`}
               >
-                Furnace
+                {!furnaceUnlocked && <Lock className="w-3 h-3 shrink-0" />}
+                <span>Furnace{furnaceUnlocked ? '' : ` · D${FURNACE_UNLOCK_DEPTH}`}</span>
               </button>
               <button
                 type="button"
@@ -324,6 +353,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <button
                 type="button"
                 tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onSelectTool('weapon');
@@ -371,6 +401,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <button
                 type="button"
                 tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onSelectTool('pickaxe');

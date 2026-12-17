@@ -340,5 +340,6 @@ export interface HudSnapshot {
   activeBoss?: { name: string; title: string; hp: number; maxHp: number } | null;
   lastDeathLostOres: number;
   entryDepth?: number;
+  defeatedBossDepths?: number[];
   stats: RunStats;
 }

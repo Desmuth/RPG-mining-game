@@ -148,12 +148,13 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           <button
             type="button"
             tabIndex={-1}
-            onClick={(e) => {
+            onPointerDown={(e) => {
+              e.preventDefault();
               e.stopPropagation();
               e.currentTarget.blur();
               onInteract();
             }}
-            className="px-4 py-2.5 bg-[#d97706] active:bg-[#f59e0b] text-[#140e0a] font-pixel text-xs font-bold border-2 border-[#fef3c7] shadow-lg whitespace-nowrap"
+            className="px-4 py-2.5 bg-[#d97706] active:bg-[#f59e0b] text-[#140e0a] font-pixel text-xs font-bold border-2 border-[#fef3c7] shadow-lg whitespace-nowrap touch-none"
           >
             {hud.prompt.label}
           </button>
@@ -165,28 +166,31 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               type="button"
               tabIndex={-1}
               aria-label="Rope Home"
-              onClick={(e) => {
+              onPointerDown={(e) => {
+                e.preventDefault();
                 e.stopPropagation();
                 e.currentTarget.blur();
                 onRopeHome();
               }}
-              className="hearth-panel px-3 py-2.5 text-xs font-pixel text-[#bae6fd] active:border-[#38bdf8] whitespace-nowrap"
+              className="hearth-panel px-3 py-2.5 text-xs font-pixel text-[#bae6fd] active:border-[#38bdf8] whitespace-nowrap touch-none"
             >
               Rope Home
             </button>
           )}
 
-          {/* Tool Toggle Button */}
+          {/* Tool Toggle Button — triggers on pointerDown so swapping works mid-walk */}
           <button
             type="button"
             tabIndex={-1}
+            data-testid="touch-swap-tool-btn"
             aria-label={`Swap tool (current: ${hud.activeTool === 'weapon' ? weapon.name : pickaxe.name})`}
-            onClick={(e) => {
+            onPointerDown={(e) => {
+              e.preventDefault();
               e.stopPropagation();
               e.currentTarget.blur();
               onSelectTool(hud.activeTool === 'weapon' ? 'pickaxe' : 'weapon');
             }}
-            className="hearth-panel w-14 h-14 flex flex-col items-center justify-center gap-0.5 active:border-[#f59e0b]"
+            className="hearth-panel w-14 h-14 flex flex-col items-center justify-center gap-0.5 active:border-[#f59e0b] touch-none"
           >
             {hud.activeTool === 'weapon' ? (
               <SwordIcon color={weapon.color} accent={weapon.accentColor} className="w-6 h-6" />

@@ -19,6 +19,10 @@ import {
   isBossDepth,
 } from './data';
 import {
+  BOSS_FIRST_KILL_GEM_CHANCE,
+  BOSS_REMATCH_GEM_CHANCE,
+  FURNACE_UNLOCK_DEPTH,
+  GEM_SYSTEM_UNLOCK_DEPTH,
   applyCaveDefeat,
   applyCaveTreasureDefeat,
   applyEnemyDamageReduction,
@@ -28,18 +32,21 @@ import {
   canForgeWithOres,
   canSmeltAlloy,
   canUpgradeGem,
+  canUpgradeWeaponInfusedGem,
   computeForgedItem,
   computeMiningHit,
   computeSludgeSalvage,
   computeWeaponHit,
   deductCrucibleIngredients,
   deductSelectedOres,
+  equipWeaponPreservingGem,
   evaluateForgeHeat,
   evaluateForgeStrike,
   evolveGem,
   evolveWeaponInfusedGem,
   fuseGemToWeapon,
   generateCaveFloor,
+  getBossGemDropChance,
   getEnemyAbilityTimings,
   getEnemyDepthScaling,
   getGemDisplayName,
@@ -52,6 +59,8 @@ import {
   getQualityLabel,
   getRockGemDropChance,
   getStrikeFxConfig,
+  isFurnaceUnlocked,
+  isGemSystemUnlocked,
   redeemSecretCode,
   rollPickaxeOreDropAmount,
   smeltAlloy,
@@ -67,7 +76,7 @@ import {
   TOPAZ_CHAIN_MAX_TARGETS,
   selectLightningChainTargets,
 } from './logic';
-import type { SocketGem } from './types';
+import type { ForgedGearItem, SocketGem } from './types';
 
 test('every region spans 5 levels and caves spawn 3-5 rare mixed-ore rocks', () => {
   assert.equal(LEVELS_PER_REGION, 5);
@@ -435,7 +444,7 @@ test('secret codes ALLMINE and SMACK apply expected rewards and auto God Hit', (
   assert.equal(forcedGod.points, 10);
 });
 
-test('4 elemental gems map to fire/ice/poison/lightning, level up to Lv 5 with Essences, and fuse onto weapons', () => {
+test('4 elemental gems require 2 same-type same-level gems + Essences to merge up to Lv 5 and fuse onto weapons', () => {
   assert.deepEqual(GEM_ORDER, ['ruby', 'sapphire', 'emerald', 'topaz']);
   assert.equal(GEMS.ruby.element, 'fire');
   assert.equal(GEMS.sapphire.element, 'ice');
@@ -443,18 +452,33 @@ test('4 elemental gems map to fire/ice/poison/lightning, level up to Lv 5 with E
   assert.equal(GEMS.topaz.element, 'lightning');
   assert.equal(MAX_GEM_LEVEL, 5);
 
+  // Only 1 Lv 1 Ruby -> cannot upgrade even with plenty of Essences
+  const singleBag: SocketGem[] = [
+    { id: 'g_ruby_1', type: 'ruby', level: 1 },
+    { id: 'g_sapphire_1', type: 'sapphire', level: 1 },
+    { id: 'g_ruby_lv2_mismatch', type: 'ruby', level: 2 },
+  ];
+  assert.equal(canUpgradeGem(singleBag, 'g_ruby_1', 99), false);
+  assert.equal(upgradeGem(singleBag, 'g_ruby_1', 99), null);
+
+  // Seed 2 matching gems per tier to step g_ruby_a from Lv 1 -> Lv 5
   let bag: SocketGem[] = [
-    { id: 'g_ruby', type: 'ruby', level: 1 },
-    { id: 'g_sapphire', type: 'sapphire', level: 1 },
+    { id: 'g_ruby_a', type: 'ruby', level: 1 },
+    { id: 'g_ruby_b', type: 'ruby', level: 1 },
+    { id: 'g_ruby_lv2', type: 'ruby', level: 2 },
+    { id: 'g_ruby_lv3', type: 'ruby', level: 3 },
+    { id: 'g_ruby_lv4', type: 'ruby', level: 4 },
+    { id: 'g_sapphire_1', type: 'sapphire', level: 1 },
+    { id: 'g_sapphire_2', type: 'sapphire', level: 1 },
   ];
   // Total Essences needed from Lv 1 -> 5 is 3 + 6 + 10 + 15 = 34
   let essences = 40;
-  assert.equal(canUpgradeGem(bag[0], essences), true);
+  assert.equal(canUpgradeGem(bag, 'g_ruby_a', essences), true);
 
   for (let expectedLv = 2; expectedLv <= MAX_GEM_LEVEL; expectedLv++) {
     const cost = getGemUpgradeCost(expectedLv - 1);
     assert.ok(cost > 0);
-    const res = upgradeGem(bag, 'g_ruby', essences);
+    const res = upgradeGem(bag, 'g_ruby_a', essences);
     assert.ok(res !== null);
     bag = res.nextGems;
     essences = res.nextEssences;
@@ -462,16 +486,16 @@ test('4 elemental gems map to fire/ice/poison/lightning, level up to Lv 5 with E
   }
 
   assert.equal(essences, 6);
-  // Cannot level past Lv 5
-  assert.equal(canUpgradeGem(bag[0], 999), false);
-  assert.equal(upgradeGem(bag, 'g_ruby', 999), null);
+  // Cannot level past Lv 5 even with another Lv 5 copy
+  const bagWithExtra5 = [...bag, { id: 'g_ruby_5b', type: 'ruby' as const, level: 5 }];
+  assert.equal(canUpgradeGem(bagWithExtra5, 'g_ruby_a', 999), false);
+  assert.equal(upgradeGem(bagWithExtra5, 'g_ruby_a', 999), null);
 
   // Fuse Lv 5 Ruby onto a forged sword
   const sword = computeForgedItem('weapon', ['copper', 'copper', 'copper'], 5);
-  const fused = fuseGemToWeapon(sword, bag, 'g_ruby');
+  const fused = fuseGemToWeapon(sword, bag, 'g_ruby_a');
   assert.ok(fused !== null);
   assert.deepEqual(fused.nextWeapon.infusedGem, { type: 'ruby', level: 5 });
-  assert.equal(fused.nextGems.length, 1);
 
   // Elemental damage scales by gem level and adds onto weapon hit (but not pickaxe fallback)
   const lv1Dmg = getGemElementalDamage({ type: 'sapphire', level: 1 });
@@ -492,27 +516,33 @@ test('4 elemental gems map to fire/ice/poison/lightning, level up to Lv 5 with E
   assert.equal(pickFallback.isKill, false);
 
   // Swapping Sapphire onto the weapon returns the Lv 5 Ruby back to the bag
-  const swapped = fuseGemToWeapon(fused.nextWeapon, fused.nextGems, 'g_sapphire');
+  const swapped = fuseGemToWeapon(fused.nextWeapon, fused.nextGems, 'g_sapphire_1');
   assert.ok(swapped !== null);
   assert.deepEqual(swapped.nextWeapon.infusedGem, { type: 'sapphire', level: 1 });
   assert.equal(swapped.previousGemReturned?.type, 'ruby');
   assert.equal(swapped.previousGemReturned?.level, 5);
   assert.ok(swapped.nextGems.some((g) => g.type === 'ruby' && g.level === 5));
 
-  // Upgrading the currently fused Lv 1 Sapphire on the sword directly using Essences
-  const directUp = upgradeWeaponInfusedGem(swapped.nextWeapon, essences);
+  // Upgrading the currently fused Lv 1 Sapphire on the sword consumes the matching Lv 1 Sapphire in the bag + Essences
+  assert.equal(canUpgradeWeaponInfusedGem(swapped.nextWeapon, swapped.nextGems, essences), true);
+  const directUp = upgradeWeaponInfusedGem(swapped.nextWeapon, swapped.nextGems, essences);
   assert.ok(directUp !== null);
   assert.equal(directUp.nextWeapon.infusedGem?.level, 2);
+  assert.equal(directUp.nextGems.some((g) => g.id === 'g_sapphire_2'), false);
+  // Cannot upgrade weapon gem again to Lv 3 without a Lv 2 Sapphire in the bag
+  assert.equal(canUpgradeWeaponInfusedGem(directUp.nextWeapon, directUp.nextGems, 999), false);
 });
 
-test('monsters drop Essences, cave ore nodes occasionally carry gems, and defeat retains partial treasures', () => {
+test('monsters drop Essences, cave ore nodes very rarely carry gems, and defeat retains partial treasures', () => {
   assert.ok(getMonsterEssenceDrop('slime', 1) >= 1);
   assert.ok(getMonsterEssenceDrop('obsidian_golem', 22) > getMonsterEssenceDrop('slime', 1));
 
-  // Across many floors (depth boost still keeps gems rare), gemDrop occasionally spawns
+  // Gems in rocks are ultra-rare (0.2% shallow -> 1.2% deep) so bosses are the main gem source
+  assert.ok(getRockGemDropChance(1) <= 0.005);
+  assert.ok(getRockGemDropChance(30) <= 0.015);
   let foundGems = 0;
   for (let d = 15; d <= 30; d++) {
-    for (let s = 1; s <= 4; s++) {
+    for (let s = 1; s <= 15; s++) {
       const cave = generateCaveFloor(d, 777 + d * 31 + s);
       for (const rock of cave.ores) {
         if (rock.gemDrop) {
@@ -522,7 +552,7 @@ test('monsters drop Essences, cave ore nodes occasionally carry gems, and defeat
       }
     }
   }
-  assert.ok(foundGems > 0, 'deep cave rocks should occasionally contain elemental gems');
+  assert.ok(foundGems > 0, 'deep cave rocks should still very rarely contain elemental gems');
 
   const defeat = applyCaveTreasureDefeat(10, [
     { id: 'a', type: 'ruby', level: 1 },
@@ -914,4 +944,56 @@ test('monsters get +20% extra HP every 5 depths and use abilities faster with lo
   assert.ok(chgMob.triggerRange >= 220 && chgMob.recoverDuration + chgMob.postCooldown < 1.0);
   assert.ok(rngMob.triggerRange >= 280 && rngMob.recoverDuration + rngMob.postCooldown < 1.2);
   assert.ok(chgBoss.recoverDuration < chgMob.recoverDuration && chgBoss.postCooldown < chgMob.postCooldown);
+});
+
+test('depth locks gate Furnace (D10) & Gem Infusion (D15), DEEP unlocks both, bosses drop guaranteed first gem, and equipping new sword returns old gem', () => {
+  // 1. Depth progression locks
+  assert.equal(FURNACE_UNLOCK_DEPTH, 10);
+  assert.equal(GEM_SYSTEM_UNLOCK_DEPTH, 15);
+  assert.equal(isFurnaceUnlocked(1), false);
+  assert.equal(isFurnaceUnlocked(9), false);
+  assert.equal(isFurnaceUnlocked(10), true);
+  assert.equal(isGemSystemUnlocked(14), false);
+  assert.equal(isGemSystemUnlocked(15), true);
+
+  const deepUnlock = redeemSecretCode(
+    'DEEP',
+    EMPTY_INVENTORY(),
+    { screenShake: true, soundEnabled: true, autoGodHit: false },
+    { maxDepthReached: 1 },
+  );
+  assert.equal(deepUnlock.ok, true);
+  assert.equal(deepUnlock.nextMaxDepthReached, 30);
+  assert.equal(isFurnaceUnlocked(deepUnlock.nextMaxDepthReached), true);
+  assert.equal(isGemSystemUnlocked(deepUnlock.nextMaxDepthReached), true);
+
+  // 2. Monsters gain +5% extra HP per depth down
+  const d1 = getEnemyDepthScaling(1);
+  const d2 = getEnemyDepthScaling(2);
+  assert.ok(d2.hpScale - d1.hpScale >= 0.16);
+
+  // 3. Boss first-kill vs rematch gem drop rates
+  assert.equal(BOSS_FIRST_KILL_GEM_CHANCE, 1);
+  assert.equal(BOSS_REMATCH_GEM_CHANCE, 0.12);
+  assert.equal(getBossGemDropChance(5, []), 1);
+  assert.equal(getBossGemDropChance(5, [5]), 0.12);
+  assert.equal(getBossGemDropChance(10, [5]), 1);
+
+  // 4. Equipping a new sword returns the old sword's infused gem to the bag instead of deleting it
+  const oldSword: ForgedGearItem = {
+    ...computeForgedItem('weapon', ['iron', 'iron', 'iron'], 10),
+    infusedGem: { type: 'topaz', level: 4 },
+  };
+  const newSword = computeForgedItem('weapon', ['titanium', 'titanium', 'titanium'], 45);
+  const equipRes = equipWeaponPreservingGem(
+    oldSword,
+    newSword,
+    [{ id: 'existing_gem', type: 'ruby', level: 1 }],
+    'returned_topaz',
+  );
+  assert.equal(equipRes.nextWeapon.name, newSword.name);
+  assert.equal(equipRes.nextWeapon.infusedGem, undefined);
+  assert.deepEqual(equipRes.returnedGem, { id: 'returned_topaz', type: 'topaz', level: 4 });
+  assert.equal(equipRes.nextGems.length, 2);
+  assert.ok(equipRes.nextGems.some((g) => g.id === 'returned_topaz' && g.type === 'topaz' && g.level === 4));
 });

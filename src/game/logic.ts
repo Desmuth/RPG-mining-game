@@ -64,6 +64,16 @@ export const FORGE_NEEDLE_BASE_SPEED = 1.85;
 export const FORGE_NEEDLE_STEP_SPEED = 0.3;
 export const FORGE_HEAT_DURATION_SEC = 5;
 export const FORGE_HEAT_MAX_POINTS = 40;
+export const FURNACE_UNLOCK_DEPTH = 10;
+export const GEM_SYSTEM_UNLOCK_DEPTH = 15;
+
+export function isFurnaceUnlocked(maxDepthReached: number): boolean {
+  return maxDepthReached >= FURNACE_UNLOCK_DEPTH;
+}
+
+export function isGemSystemUnlocked(maxDepthReached: number): boolean {
+  return maxDepthReached >= GEM_SYSTEM_UNLOCK_DEPTH;
+}
 export const FORGE_HEAT_START = 0.14;
 export const FORGE_HEAT_PUMP_BOOST = 0.135;
 export const FORGE_HEAT_COOL_RATE = 0.27;
@@ -686,7 +696,7 @@ export function redeemSecretCode(
       nextGems: baseGems,
       nextEssences: baseEssences,
       nextMaxDepthReached: MAX_CAVE_DEPTH,
-      message: `Code DEEP redeemed: Cave depths 1 to ${MAX_CAVE_DEPTH} are now unlocked!`,
+      message: `Code DEEP redeemed: Depths 1–${MAX_CAVE_DEPTH}, Furnace, and Gem Infusion unlocked!`,
     };
   }
 
@@ -907,8 +917,20 @@ export function rollPickaxeOreDropAmount(
 export function getRockGemDropChance(depth: number): number {
   const clamped = Math.max(1, Math.min(MAX_CAVE_DEPTH, Math.round(depth)));
   const ratio = (clamped - 1) / Math.max(1, MAX_CAVE_DEPTH - 1);
-  // 1.5% per rock on Depth 1, rising smoothly up to 8% on Depth 30 — bosses remain primary gem source
-  return Number((0.015 + ratio * 0.065).toFixed(4));
+  // Ultra-rare inside rocks: 0.2% on Depth 1 up to 1.2% on Depth 30 so bosses are the main gem source
+  return Number((0.002 + ratio * 0.01).toFixed(4));
+}
+
+export const BOSS_FIRST_KILL_GEM_CHANCE = 1;
+export const BOSS_REMATCH_GEM_CHANCE = 0.12;
+
+export function getBossGemDropChance(
+  depth: number,
+  defeatedBossDepths: readonly number[],
+): number {
+  return defeatedBossDepths.includes(depth)
+    ? BOSS_REMATCH_GEM_CHANCE
+    : BOSS_FIRST_KILL_GEM_CHANCE;
 }
 
 export function computeMiningHit(
@@ -965,13 +987,41 @@ export function getGemEvolveCost(
   return GEM_EVOLVE_COST;
 }
 
+export function findMatchingSacrificeGem(
+  gems: readonly SocketGem[],
+  target: { id?: string; type: GemType; level: number; evolved?: boolean },
+): SocketGem | undefined {
+  if (target.evolved || target.level < 1 || target.level >= MAX_GEM_LEVEL) {
+    return undefined;
+  }
+  return gems.find(
+    (g) =>
+      g.id !== target.id &&
+      !g.evolved &&
+      g.type === target.type &&
+      g.level === target.level,
+  );
+}
+
+export function countMatchingGemsInBag(
+  gems: readonly SocketGem[],
+  type: GemType,
+  level: number,
+): number {
+  return gems.filter((g) => !g.evolved && g.type === type && g.level === level).length;
+}
+
 export function canUpgradeGem(
-  gem: { type: GemType; level: number; evolved?: boolean } | null | undefined,
+  gems: readonly SocketGem[],
+  gemId: string,
   essences: number,
 ): boolean {
-  if (!gem) return false;
-  if (gem.level < 1 || gem.level >= MAX_GEM_LEVEL) return false;
-  return essences >= getGemUpgradeCost(gem.level);
+  const target = gems.find((g) => g.id === gemId);
+  if (!target || target.evolved || target.level < 1 || target.level >= MAX_GEM_LEVEL) {
+    return false;
+  }
+  if (essences < getGemUpgradeCost(target.level)) return false;
+  return Boolean(findMatchingSacrificeGem(gems, target));
 }
 
 export function canEvolveGem(
@@ -987,21 +1037,33 @@ export function upgradeGem(
   gems: SocketGem[],
   gemId: string,
   essences: number,
-): { nextGems: SocketGem[]; nextEssences: number; upgradedGem: SocketGem } | null {
-  const idx = gems.findIndex((g) => g.id === gemId);
-  if (idx === -1) return null;
-  const target = gems[idx];
-  if (!canUpgradeGem(target, essences)) return null;
+): {
+  nextGems: SocketGem[];
+  nextEssences: number;
+  upgradedGem: SocketGem;
+  consumedGemId: string;
+} | null {
+  const target = gems.find((g) => g.id === gemId);
+  if (!target || target.evolved || target.level < 1 || target.level >= MAX_GEM_LEVEL) {
+    return null;
+  }
   const cost = getGemUpgradeCost(target.level);
+  if (essences < cost) return null;
+  const partner = findMatchingSacrificeGem(gems, target);
+  if (!partner) return null;
+
   const upgradedGem: SocketGem = {
     ...target,
     level: Math.min(MAX_GEM_LEVEL, target.level + 1),
   };
-  const nextGems = gems.map((g, i) => (i === idx ? upgradedGem : g));
+  const nextGems = gems
+    .filter((g) => g.id !== partner.id)
+    .map((g) => (g.id === target.id ? upgradedGem : g));
   return {
     nextGems,
     nextEssences: essences - cost,
     upgradedGem,
+    consumedGemId: partner.id,
   };
 }
 
@@ -1075,22 +1137,64 @@ export function fuseGemToWeapon(
   return { nextWeapon, nextGems, previousGemReturned };
 }
 
+export function equipWeaponPreservingGem(
+  currentWeapon: ForgedGearItem,
+  newWeapon: ForgedGearItem,
+  gems: readonly SocketGem[],
+  returnedGemId = `gem_unequip_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+): { nextWeapon: ForgedGearItem; nextGems: SocketGem[]; returnedGem: SocketGem | null } {
+  const nextGems = [...gems];
+  let returnedGem: SocketGem | null = null;
+
+  if (currentWeapon.infusedGem) {
+    returnedGem = {
+      id: returnedGemId,
+      type: currentWeapon.infusedGem.type,
+      level: Math.max(1, Math.min(MAX_GEM_LEVEL, currentWeapon.infusedGem.level)),
+      ...(currentWeapon.infusedGem.evolved ? { evolved: true } : {}),
+    };
+    nextGems.push(returnedGem);
+  }
+
+  return {
+    nextWeapon: { ...newWeapon },
+    nextGems,
+    returnedGem,
+  };
+}
+
+export function canUpgradeWeaponInfusedGem(
+  weapon: ForgedGearItem,
+  gems: readonly SocketGem[],
+  essences: number,
+): boolean {
+  if (weapon.category !== 'weapon' || !weapon.infusedGem) return false;
+  const infused = weapon.infusedGem;
+  if (infused.evolved || infused.level < 1 || infused.level >= MAX_GEM_LEVEL) return false;
+  if (essences < getGemUpgradeCost(infused.level)) return false;
+  return Boolean(findMatchingSacrificeGem(gems, infused));
+}
+
 export function upgradeWeaponInfusedGem(
   weapon: ForgedGearItem,
+  gems: SocketGem[],
   essences: number,
-): { nextWeapon: ForgedGearItem; nextEssences: number } | null {
-  if (weapon.category !== 'weapon' || !weapon.infusedGem) return null;
-  if (!canUpgradeGem(weapon.infusedGem, essences)) return null;
-  const cost = getGemUpgradeCost(weapon.infusedGem.level);
-  const nextLevel = Math.min(MAX_GEM_LEVEL, weapon.infusedGem.level + 1);
+): { nextWeapon: ForgedGearItem; nextGems: SocketGem[]; nextEssences: number } | null {
+  if (!canUpgradeWeaponInfusedGem(weapon, gems, essences)) return null;
+  const infused = weapon.infusedGem!;
+  const partner = findMatchingSacrificeGem(gems, infused);
+  if (!partner) return null;
+  const cost = getGemUpgradeCost(infused.level);
+  const nextLevel = Math.min(MAX_GEM_LEVEL, infused.level + 1);
   return {
     nextWeapon: {
       ...weapon,
       infusedGem: {
-        ...weapon.infusedGem,
+        ...infused,
         level: nextLevel,
       },
     },
+    nextGems: gems.filter((g) => g.id !== partner.id),
     nextEssences: essences - cost,
   };
 }
@@ -1179,7 +1283,8 @@ export function getEnemyDepthScaling(depth: number): {
   const levelIdx = (levelInRegion - 1) % LEVELS_PER_REGION;
   const depthDelta = clampedDepth - 1;
   const tiers5 = Math.floor(clampedDepth / 5);
-  const baseHpScale = 1 + levelIdx * 0.12 + depthDelta * 0.065;
+  // +5% extra HP per depth down + 20% bonus tier HP every 5 depths
+  const baseHpScale = 1 + levelIdx * 0.12 + depthDelta * 0.065 + clampedDepth * 0.05;
   const tierHpBonus = 1 + tiers5 * 0.2;
   return {
     hpScale: Number((baseHpScale * tierHpBonus).toFixed(4)),

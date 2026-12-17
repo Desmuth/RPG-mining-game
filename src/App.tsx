@@ -59,6 +59,7 @@ const INITIAL_HUD: HudSnapshot = {
   toastText: null,
   activeBoss: null,
   lastDeathLostOres: 0,
+  defeatedBossDepths: [],
   stats: {
     maxDepthReached: 1,
     oresMined: 0,

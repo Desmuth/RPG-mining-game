@@ -25,6 +25,7 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };

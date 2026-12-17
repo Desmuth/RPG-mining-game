@@ -17,6 +17,8 @@ import {
   getLevelInRegion,
 } from './data';
 import {
+  FURNACE_UNLOCK_DEPTH,
+  GEM_SYSTEM_UNLOCK_DEPTH,
   TOPAZ_CHAIN_MAX_TARGETS,
   applyCaveDefeat,
   applyCaveTreasureDefeat,
@@ -25,14 +27,18 @@ import {
   computeMiningHit,
   computeWeaponHit,
   deductCrucibleIngredients,
+  equipWeaponPreservingGem,
   evolveGem,
   evolveWeaponInfusedGem,
   fuseGemToWeapon,
   generateCaveFloor,
+  getBossGemDropChance,
   getEnemyAbilityTimings,
   getGemDisplayName,
   getGemElementalDamage,
   getMonsterEssenceDrop,
+  isFurnaceUnlocked,
+  isGemSystemUnlocked,
   redeemSecretCode,
   rollPickaxeOreDropAmount,
   selectLightningChainTargets,
@@ -116,6 +122,7 @@ export interface SaveData {
   alloys?: ForgedAlloy[];
   essences?: number;
   gems?: SocketGem[];
+  defeatedBossDepths?: number[];
   weapon: ForgedGearItem;
   pickaxe: ForgedGearItem;
   armor: ForgedGearItem;
@@ -200,6 +207,7 @@ export class GameEngine {
   private satchelEssences = 0;
   private gems: SocketGem[] = [];
   private satchelGems: SocketGem[] = [];
+  private defeatedBossDepths: number[] = [];
   private lightningArcs: Array<{
     x1: number;
     y1: number;
@@ -703,6 +711,11 @@ export class GameEngine {
 
   public setFurnaceOpen(open: boolean): void {
     if (this.zone !== 'surface') return;
+    if (open && !isFurnaceUnlocked(this.stats.maxDepthReached)) {
+      sound.playMineHit(false);
+      this.showToast(`Alloy Furnace unlocks at Depth ${FURNACE_UNLOCK_DEPTH}!`);
+      return;
+    }
     this.furnaceOpen = open;
     if (open) {
       this.forgeOpen = false;
@@ -840,7 +853,7 @@ export class GameEngine {
       } else if (res.code === 'DEEP') {
         sound.playTransition();
         this.saveToStorage();
-        this.showToast(`DEEP: Cave depths 1–${MAX_CAVE_DEPTH} unlocked!`);
+        this.showToast(`DEEP: Depths 1–${MAX_CAVE_DEPTH}, Furnace & Gems unlocked!`);
       } else if (res.code === 'BLING') {
         sound.playOreBreak();
         this.saveToStorage();
@@ -868,6 +881,10 @@ export class GameEngine {
   }
 
   public smeltAlloyAtFurnace(selectedOres: OreId[]): ForgedAlloy | null {
+    if (!isFurnaceUnlocked(this.stats.maxDepthReached)) {
+      this.showToast(`Alloy Furnace unlocks at Depth ${FURNACE_UNLOCK_DEPTH}!`);
+      return null;
+    }
     const res = smeltAlloy(this.stash, selectedOres);
     if (!res) return null;
     this.stash = res.nextStash;
@@ -943,8 +960,14 @@ export class GameEngine {
   }
 
   public equipForgedItem(item: ForgedGearItem, playAudio = true): void {
+    let returnedGemName = '';
     if (item.category === 'weapon') {
-      this.weapon = { ...item };
+      const equipRes = equipWeaponPreservingGem(this.weapon, item, this.gems);
+      this.weapon = equipRes.nextWeapon;
+      this.gems = equipRes.nextGems;
+      if (equipRes.returnedGem) {
+        returnedGemName = getGemDisplayName(equipRes.returnedGem);
+      }
       this.activeTool = 'weapon';
     } else if (item.category === 'pickaxe') {
       this.pickaxe = { ...item };
@@ -957,13 +980,21 @@ export class GameEngine {
     if (playAudio) {
       sound.playPickup();
     }
-    this.showToast(`Equipped ${item.name}!`);
+    this.showToast(
+      returnedGemName
+        ? `Equipped ${item.name} (${returnedGemName} returned to chest)!`
+        : `Equipped ${item.name}!`,
+    );
     this.saveToStorage();
     this.hudDirty = true;
     this.pushHud(true);
   }
 
   public upgradeBagGem(gemId: string): boolean {
+    if (!isGemSystemUnlocked(this.stats.maxDepthReached)) {
+      this.showToast(`Gem Merging & Infusion unlock at Depth ${GEM_SYSTEM_UNLOCK_DEPTH}!`);
+      return false;
+    }
     const res = upgradeGem(this.gems, gemId, this.essences);
     if (!res) return false;
     this.gems = res.nextGems;
@@ -977,7 +1008,7 @@ export class GameEngine {
       def.color,
       def.highlight,
     );
-    this.showToast(`Upgraded ${def.name} to Lv.${res.upgradedGem.level}!`);
+    this.showToast(`Merged into Lv.${res.upgradedGem.level} ${def.name}!`);
     this.saveToStorage();
     this.hudDirty = true;
     this.pushHud(true);
@@ -985,9 +1016,14 @@ export class GameEngine {
   }
 
   public upgradeWeaponGem(): boolean {
-    const res = upgradeWeaponInfusedGem(this.weapon, this.essences);
+    if (!isGemSystemUnlocked(this.stats.maxDepthReached)) {
+      this.showToast(`Gem Merging & Infusion unlock at Depth ${GEM_SYSTEM_UNLOCK_DEPTH}!`);
+      return false;
+    }
+    const res = upgradeWeaponInfusedGem(this.weapon, this.gems, this.essences);
     if (!res) return false;
     this.weapon = res.nextWeapon;
+    this.gems = res.nextGems;
     this.essences = res.nextEssences;
     const gem = this.weapon.infusedGem!;
     const def = GEMS[gem.type];
@@ -999,7 +1035,7 @@ export class GameEngine {
       def.color,
       def.highlight,
     );
-    this.showToast(`Upgraded Sword ${def.name} to Lv.${gem.level}!`);
+    this.showToast(`Merged Sword ${def.name} to Lv.${gem.level}!`);
     this.saveToStorage();
     this.hudDirty = true;
     this.pushHud(true);
@@ -1007,6 +1043,10 @@ export class GameEngine {
   }
 
   public fuseGem(gemId: string): boolean {
+    if (!isGemSystemUnlocked(this.stats.maxDepthReached)) {
+      this.showToast(`Gem Merging & Infusion unlock at Depth ${GEM_SYSTEM_UNLOCK_DEPTH}!`);
+      return false;
+    }
     const res = fuseGemToWeapon(this.weapon, this.gems, gemId);
     if (!res) return false;
     this.weapon = res.nextWeapon;
@@ -1032,6 +1072,10 @@ export class GameEngine {
   }
 
   public evolveBagGem(gemId: string): boolean {
+    if (!isGemSystemUnlocked(this.stats.maxDepthReached)) {
+      this.showToast(`Gem Merging & Infusion unlock at Depth ${GEM_SYSTEM_UNLOCK_DEPTH}!`);
+      return false;
+    }
     const res = evolveGem(this.gems, gemId, this.essences);
     if (!res) return false;
     this.gems = res.nextGems;
@@ -1053,6 +1097,10 @@ export class GameEngine {
   }
 
   public evolveWeaponGem(): boolean {
+    if (!isGemSystemUnlocked(this.stats.maxDepthReached)) {
+      this.showToast(`Gem Merging & Infusion unlock at Depth ${GEM_SYSTEM_UNLOCK_DEPTH}!`);
+      return false;
+    }
     const res = evolveWeaponInfusedGem(this.weapon, this.essences);
     if (!res) return false;
     this.weapon = res.nextWeapon;
@@ -1082,6 +1130,7 @@ export class GameEngine {
     this.satchelEssences = 0;
     this.gems = [];
     this.satchelGems = [];
+    this.defeatedBossDepths = [];
     this.weapon = { ...STARTER_WEAPON };
     this.pickaxe = { ...STARTER_PICKAXE };
     this.armor = { ...STARTER_ARMOR };
@@ -1216,7 +1265,13 @@ export class GameEngine {
         this.py - (FURNACE_TILE.y * TILE_SIZE + 16),
       );
       if (distFurnace < 54 && (distFurnace <= distAnvil || distAnvil >= 54)) {
-        return { id: 'furnace', label: 'Smelt Alloys at Furnace', keyHint: 'E' };
+        return {
+          id: 'furnace',
+          label: isFurnaceUnlocked(this.stats.maxDepthReached)
+            ? 'Smelt Alloys at Furnace'
+            : `Furnace Locked (Reach Depth ${FURNACE_UNLOCK_DEPTH})`,
+          keyHint: 'E',
+        };
       }
       if (distAnvil < 54) {
         return { id: 'forge', label: 'Forge Gear at Anvil', keyHint: 'E' };
@@ -1581,15 +1636,15 @@ export class GameEngine {
       this.swingHitIds.add(ore.id);
 
       if (!isPick) {
-        // Weapon hits ores softly and gives helpful clue once
-        ore.hp -= 3;
-        ore.hitFlashTimer = 0.06;
-        ore.shakeTimer = 0.14;
+        // Swords do not deal damage to ores
+        ore.shakeTimer = 0.08;
         sound.playMineHit(false);
-        this.spawnBurst(ore.x, ore.y, 4, '#94a3b8', '#cbd5e1');
+        this.spawnBurst(ore.x, ore.y, 3, '#94a3b8', '#cbd5e1');
         if (!this.hintedPickaxe) {
           this.hintedPickaxe = true;
           this.spawnFloatingText(ore.x, ore.y - 16, 'Press [2] Pickaxe!', '#fde047');
+        } else {
+          this.spawnFloatingText(ore.x, ore.y - 14, '0', '#94a3b8');
         }
       } else {
         const hit = computeMiningHit(this.pickaxe, ore.tierRequired);
@@ -1915,26 +1970,39 @@ export class GameEngine {
     }
 
     if (enemy.isBoss) {
-      const gemChoices: GemType[] = ['ruby', 'sapphire', 'emerald', 'topaz'];
-      const gemDrop = gemChoices[Math.floor(Math.random() * gemChoices.length)];
-      const gemDef = GEMS[gemDrop];
-      this.spawnBurst(enemy.x, enemy.y, 18, gemDef.color, gemDef.highlight);
-      this.pickups.push({
-        id: this.nextEntityId++,
-        kind: 'gem',
-        oreId: 'coal',
-        gemType: gemDrop,
-        gemLevel: 1,
-        x: enemy.x,
-        y: enemy.y,
-        vx: Math.cos(eAng + 1.5) * 52,
-        vy: Math.sin(eAng + 1.5) * 52,
-        z: 10,
-        vz: 115,
-        amount: 1,
-        age: 0,
-      });
-      this.showToast(`DEFEATED ${enemy.name}!`);
+      const firstKill = !this.defeatedBossDepths.includes(this.depth);
+      const gemChance = getBossGemDropChance(this.depth, this.defeatedBossDepths);
+      if (firstKill) {
+        this.defeatedBossDepths = [...this.defeatedBossDepths, this.depth];
+        this.saveToStorage();
+      }
+
+      if (Math.random() < gemChance) {
+        const gemChoices: GemType[] = ['ruby', 'sapphire', 'emerald', 'topaz'];
+        const gemDrop = gemChoices[Math.floor(Math.random() * gemChoices.length)];
+        const gemDef = GEMS[gemDrop];
+        this.spawnBurst(enemy.x, enemy.y, 18, gemDef.color, gemDef.highlight);
+        this.pickups.push({
+          id: this.nextEntityId++,
+          kind: 'gem',
+          oreId: 'coal',
+          gemType: gemDrop,
+          gemLevel: 1,
+          x: enemy.x,
+          y: enemy.y,
+          vx: Math.cos(eAng + 1.5) * 52,
+          vy: Math.sin(eAng + 1.5) * 52,
+          z: 10,
+          vz: 115,
+          amount: 1,
+          age: 0,
+        });
+        this.showToast(
+          firstKill ? `DEFEATED ${enemy.name}! First-Kill Gem!` : `DEFEATED ${enemy.name}!`,
+        );
+      } else {
+        this.showToast(`DEFEATED ${enemy.name}!`);
+      }
     }
   }
 
@@ -3251,13 +3319,62 @@ export class GameEngine {
       ctx.fillRect(18, -8, 2, 4);
       ctx.fillRect(18, 4, 2, 4);
     } else {
-      // Sword/Warblade
+      // Pointed Sword with metallic bevel & glint
+      ctx.fillStyle = '#52525b';
+      ctx.fillRect(4, -2, 3, 4); // pommel cap
+
+      // Crossguard
       ctx.fillStyle = '#18181b';
-      ctx.fillRect(13, -5, 3, 10);
+      ctx.fillRect(13, -5.5, 3, 11);
+      ctx.fillStyle = tierDef.accentColor;
+      ctx.fillRect(13.5, -4.5, 2, 9);
+
+      // Blade dark outline with tapered sharp point
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.moveTo(15, -3.4);
+      ctx.lineTo(28, -3.4);
+      ctx.lineTo(35.5, 0);
+      ctx.lineTo(28, 3.4);
+      ctx.lineTo(15, 3.4);
+      ctx.closePath();
+      ctx.fill();
+
+      // Main blade body
       ctx.fillStyle = tierDef.color;
-      ctx.fillRect(15, -2.5, 16, 5);
+      ctx.beginPath();
+      ctx.moveTo(15.5, -2.4);
+      ctx.lineTo(27.8, -2.4);
+      ctx.lineTo(33.8, 0);
+      ctx.lineTo(27.8, 2.4);
+      ctx.lineTo(15.5, 2.4);
+      ctx.closePath();
+      ctx.fill();
+
+      // Upper metallic edge & pointed tip bevel
       ctx.fillStyle = gemHighlight ?? tierDef.accentColor;
-      ctx.fillRect(16, -1, 14, 2);
+      ctx.beginPath();
+      ctx.moveTo(16, -2.0);
+      ctx.lineTo(27.8, -2.0);
+      ctx.lineTo(33.2, 0);
+      ctx.lineTo(27.5, -0.3);
+      ctx.lineTo(16, -0.3);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp metallic glint along the blade & sparkling tip glint
+      const glintCycle = (this.elapsed * 2.2) % 2.4;
+      const glintX = glintCycle < 1 ? 18 + glintCycle * 11 : 29;
+      ctx.fillStyle = '#ffffff';
+      ctx.globalAlpha = glintCycle < 1 ? 0.85 : 0.65;
+      ctx.fillRect(glintX, -1.8, 2.2, 1.4);
+      ctx.fillRect(30, -0.7, 2.5, 1.1);
+      if (glintCycle < 0.7) {
+        ctx.fillRect(31.5, -2.6, 1.2, 5.2);
+        ctx.fillRect(29.5, -0.6, 5.2, 1.2);
+      }
+      ctx.globalAlpha = 1;
+
       if (gemColor) {
         if (infused?.evolved) {
           ctx.fillStyle = '#fef08a';
@@ -3380,6 +3497,7 @@ export class GameEngine {
         : null,
       lastDeathLostOres: this.lastDeathLostOres,
       entryDepth: this.entryDepth,
+      defeatedBossDepths: [...this.defeatedBossDepths],
       stats: { ...this.stats },
     });
   }
@@ -3416,6 +3534,7 @@ export class GameEngine {
         alloys: this.alloys,
         essences: this.essences,
         gems: this.gems,
+        defeatedBossDepths: this.defeatedBossDepths,
         weapon: this.weapon,
         pickaxe: this.pickaxe,
         armor: this.armor,
@@ -3449,6 +3568,11 @@ export class GameEngine {
       }
       if (typeof parsed.essences === 'number' && Number.isFinite(parsed.essences)) {
         this.essences = Math.max(0, Math.floor(parsed.essences));
+      }
+      if (Array.isArray(parsed.defeatedBossDepths)) {
+        this.defeatedBossDepths = parsed.defeatedBossDepths.filter(
+          (d): d is number => typeof d === 'number' && Number.isFinite(d) && d >= 1,
+        );
       }
       if (Array.isArray(parsed.gems)) {
         this.gems = parsed.gems

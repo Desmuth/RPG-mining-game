@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Sparkles, X } from 'lucide-react';
+import { Flame, Lock, Sparkles, X } from 'lucide-react';
 import { FORGEABLE_ORE_ORDER, ORES, RARITY_META, RARITY_ORDER } from '../game/data';
 import { sound } from '../game/audio';
 import {
@@ -9,6 +9,8 @@ import {
   FORGE_NEEDLE_BASE_SPEED,
   FORGE_NEEDLE_STEP_SPEED,
   FORGE_STRIKE_COUNT,
+  FURNACE_UNLOCK_DEPTH,
+  GEM_SYSTEM_UNLOCK_DEPTH,
   MAX_FORGE_ORES,
   canForgeWithCrucible,
   computeForgedItem,
@@ -18,6 +20,8 @@ import {
   getPickaxeOreDropRateBonus,
   getQualityLabel,
   getStrikeFxConfig,
+  isFurnaceUnlocked,
+  isGemSystemUnlocked,
   stepForgeHeat,
 } from '../game/logic';
 import type {
@@ -460,26 +464,65 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
           </div>
           {stage !== 'minigame' && stage !== 'heating' && (
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                data-testid="switch-to-furnace-btn"
-                onClick={onSwitchToFurnace}
-                className="hearth-slot px-3 py-1.5 flex items-center gap-1.5 text-xs text-[#fdba74] hover:border-[#fb923c] cursor-pointer"
-              >
-                <Flame className="w-3.5 h-3.5" />
-                <span>Furnace</span>
-              </button>
-              {onSwitchToGems && (
-                <button
-                  type="button"
-                  data-testid="switch-to-gems-btn"
-                  onClick={onSwitchToGems}
-                  className="hearth-slot px-3 py-1.5 flex items-center gap-1.5 text-xs text-[#e9d5ff] hover:border-[#c084fc] cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Gems</span>
-                </button>
-              )}
+              {(() => {
+                const furnaceUnlocked = isFurnaceUnlocked(hud.stats.maxDepthReached);
+                const gemSystemUnlocked = isGemSystemUnlocked(hud.stats.maxDepthReached);
+                return (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="switch-to-furnace-btn"
+                      disabled={!furnaceUnlocked}
+                      title={
+                        furnaceUnlocked
+                          ? 'Open Alloy Furnace'
+                          : `Alloy Furnace unlocks at Depth ${FURNACE_UNLOCK_DEPTH}`
+                      }
+                      onClick={onSwitchToFurnace}
+                      className={`hearth-slot px-3 py-1.5 flex items-center gap-1.5 text-xs ${
+                        furnaceUnlocked
+                          ? 'text-[#fdba74] hover:border-[#fb923c] cursor-pointer'
+                          : 'text-[#8f857c] opacity-70 cursor-not-allowed'
+                      }`}
+                    >
+                      {furnaceUnlocked ? (
+                        <Flame className="w-3.5 h-3.5" />
+                      ) : (
+                        <Lock className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        Furnace{furnaceUnlocked ? '' : ` · D${FURNACE_UNLOCK_DEPTH}`}
+                      </span>
+                    </button>
+                    {onSwitchToGems && (
+                      <button
+                        type="button"
+                        data-testid="switch-to-gems-btn"
+                        title={
+                          gemSystemUnlocked
+                            ? 'Open Gem Infusion Pedestal'
+                            : `View Gem Bag (Merging & Infusion unlock at Depth ${GEM_SYSTEM_UNLOCK_DEPTH})`
+                        }
+                        onClick={onSwitchToGems}
+                        className={`hearth-slot px-3 py-1.5 flex items-center gap-1.5 text-xs cursor-pointer ${
+                          gemSystemUnlocked
+                            ? 'text-[#e9d5ff] hover:border-[#c084fc]'
+                            : 'text-[#a78bfa]/80 hover:border-[#c084fc]/60'
+                        }`}
+                      >
+                        {gemSystemUnlocked ? (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          Gems{gemSystemUnlocked ? '' : ` · D${GEM_SYSTEM_UNLOCK_DEPTH}`}
+                        </span>
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
               <button
                 type="button"
                 onClick={onClose}

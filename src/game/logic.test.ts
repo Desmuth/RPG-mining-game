@@ -1029,7 +1029,7 @@ test('depth locks gate Furnace (D10) & Gem Infusion (D15), DEEP unlocks both, bo
   assert.ok(equipRes.nextGems.some((g) => g.id === 'returned_topaz' && g.type === 'topaz' && g.level === 4));
 });
 
-test('floor-clear descent lock, anvil 1-5 slots, hammer & bellows upgrades, gear durability/breaking, and backpack selling', () => {
+test('floor-clear descent lock, anvil 1-6 slots, hammer & bellows upgrades, gear durability/breaking, and backpack selling', () => {
   // 1. Must clear all living monsters on floor before descending
   const mobA = { hp: 20, state: 'idle' as const };
   const mobB = { hp: 0, state: 'ko' as const };
@@ -1038,27 +1038,31 @@ test('floor-clear descent lock, anvil 1-5 slots, hammer & bellows upgrades, gear
   assert.equal(canDescendCaveFloor(1, [mobB]), true);
   assert.equal(canDescendCaveFloor(MAX_CAVE_DEPTH, []), false);
 
-  // 2. Anvil upgrades unlock 1 -> 5 forge slots
+  // 2. Anvil upgrades unlock 1 -> 6 forge slots
   const stash = { ...EMPTY_INVENTORY(), copper: 10, iron: 5 };
   assert.equal(getMaxForgeSlots(1), 1);
-  assert.equal(getMaxForgeSlots(5), 5);
+  assert.equal(getMaxForgeSlots(6), 6);
   assert.equal(canForgeWithOres(stash, ['copper'], getMaxForgeSlots(1)), true);
   assert.equal(canForgeWithOres(stash, ['copper', 'copper'], getMaxForgeSlots(1)), false);
   assert.equal(deductCrucibleIngredients(stash, [], [{ kind: 'ore', oreId: 'copper' }, { kind: 'ore', oreId: 'iron' }], getMaxForgeSlots(1)), null);
   assert.equal(canForgeWithCrucible(stash, [], [{ kind: 'ore', oreId: 'copper' }, { kind: 'ore', oreId: 'iron' }], getMaxForgeSlots(2)), true);
 
-  // 3. Hammer & Bellows upgrades make timing & heating bars more forgiving
+  // 3. Hammer & Bellows upgrades make timing & heating bars more forgiving up to Lv.6
   const h1 = getHammerForgiveness(1);
   const h5 = getHammerForgiveness(5);
+  const h6 = getHammerForgiveness(6);
   assert.ok(h5.godAbs > h1.godAbs && h5.perfectAbs > h1.perfectAbs);
-  assert.ok(h5.speedScale < h1.speedScale);
+  assert.ok(h6.godAbs > h5.godAbs && h6.perfectAbs > h5.perfectAbs);
+  assert.ok(h6.speedScale < h5.speedScale && h5.speedScale < h1.speedScale);
   // A strike at abs 0.065 is only Perfect at Hammer Lv.1, but becomes God Hit (+10) at Hammer Lv.5
   assert.equal(evaluateForgeStrike(0.065, false, 1).grade, 'perfect');
   assert.equal(evaluateForgeStrike(0.065, false, 5).grade, 'god');
 
   const b1 = getBellowsForgiveness(1);
   const b5 = getBellowsForgiveness(5);
+  const b6 = getBellowsForgiveness(6);
   assert.ok(b5.whiteHotDist > b1.whiteHotDist && b5.coolRateMult < b1.coolRateMult);
+  assert.ok(b6.whiteHotDist > b5.whiteHotDist && b6.coolRateMult < b5.coolRateMult);
   // Heat 0.57 is only Blazing at Bellows Lv.1, but becomes White-Hot (+40) at Bellows Lv.5
   assert.equal(evaluateForgeHeat(0.57, false, 1).grade, 'ideal');
   assert.equal(evaluateForgeHeat(0.57, false, 5).grade, 'white_hot');
@@ -1084,7 +1088,7 @@ test('floor-clear descent lock, anvil 1-5 slots, hammer & bellows upgrades, gear
   assert.equal(finalBreak.nextItem, null);
   assert.equal(getGearSellValue(STARTER_WEAPON), 0);
 
-  // 5. Selling ores & gear and upgrading forge stations with Gold
+  // 5. Selling ores & gear and upgrading forge stations with Gold (300 -> 1000 -> 5000 -> 15000 -> 30000)
   const soldOre = sellOreFromStash(stash, 0, 'copper', 4);
   assert.ok(soldOre !== null);
   assert.equal(soldOre.nextStash.copper, 6);
@@ -1095,13 +1099,21 @@ test('floor-clear descent lock, anvil 1-5 slots, hammer & bellows upgrades, gear
   assert.equal(soldGear.nextBackpack.length, 1);
   assert.equal(soldGear.earned, fullVal);
 
-  const anvilCost1 = getStationUpgradeCost(1)!;
-  const upRes = upgradeStation(anvilCost1 + 10, DEFAULT_FORGE_UPGRADES(), 'anvil');
-  assert.ok(upRes !== null);
-  assert.equal(upRes.newLevel, 2);
-  assert.equal(upRes.nextGold, 10);
-  assert.equal(getMaxForgeSlots(upRes.nextUpgrades.anvilLevel), 2);
-  assert.equal(upgradeStation(1, DEFAULT_FORGE_UPGRADES(), 'anvil'), null);
+  const expectedCosts = [300, 1000, 5000, 15000, 30000];
+  let curUpgrades = DEFAULT_FORGE_UPGRADES();
+  for (let lvl = 1; lvl <= expectedCosts.length; lvl++) {
+    const cost = getStationUpgradeCost(lvl);
+    assert.equal(cost, expectedCosts[lvl - 1]);
+    assert.equal(upgradeStation(cost! - 1, curUpgrades, 'anvil'), null);
+    const step = upgradeStation(cost! + 25, curUpgrades, 'anvil');
+    assert.ok(step !== null);
+    assert.equal(step.newLevel, lvl + 1);
+    assert.equal(step.nextGold, 25);
+    assert.equal(getMaxForgeSlots(step.nextUpgrades.anvilLevel), lvl + 1);
+    curUpgrades = step.nextUpgrades;
+  }
+  assert.equal(getStationUpgradeCost(6), null);
+  assert.equal(upgradeStation(999999, curUpgrades, 'anvil'), null);
 });
 
 test('save slots enforce a maximum of 3 slots, support naming/renaming/deleting, and replace oldest or chosen slot when full', () => {

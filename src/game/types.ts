@@ -92,9 +92,9 @@ export interface GameSettings {
 }
 
 export interface ForgeUpgrades {
-  anvilLevel: number; // 1..5 -> 1..5 crucible material slots
-  hammerLevel: number; // 1..5 -> wider & calmer hammer strike timing bar
-  bellowsLevel: number; // 1..5 -> wider & steadier heat bar sweet spot
+  anvilLevel: number; // 1..6 -> 1..6 crucible material slots
+  hammerLevel: number; // 1..6 -> wider & calmer hammer strike timing bar
+  bellowsLevel: number; // 1..6 -> wider & steadier heat bar sweet spot
 }
 
 export interface ForgedGearItem {

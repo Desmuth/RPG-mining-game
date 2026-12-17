@@ -422,7 +422,7 @@ export const BackpackModal: React.FC<BackpackModalProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-[#b9afa5] leading-relaxed">
-                    Expands crucible capacity so you can combine more metals in one craft (1 slot up to 5 slots).
+                    Expands crucible capacity so you can combine more metals in one craft (1 slot up to 6 slots).
                   </p>
                   <div className="p-2.5 bg-[#151117] border border-[#3a302c] text-xs font-mono-num space-y-1">
                     <div className="text-[#4ade80]">

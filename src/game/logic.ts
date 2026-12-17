@@ -59,13 +59,14 @@ export function getTotalOres(stash: OreInventory, satchel: OreInventory): OreInv
   return total;
 }
 
-export const MAX_FORGE_ORES = 5;
-export const MAX_STATION_UPGRADE_LEVEL = 5;
+export const MAX_FORGE_ORES = 6;
+export const MAX_STATION_UPGRADE_LEVEL = 6;
 export const STATION_UPGRADE_COSTS: Record<number, number> = {
-  1: 25,
-  2: 65,
-  3: 140,
-  4: 280,
+  1: 300,
+  2: 1000,
+  3: 5000,
+  4: 15000,
+  5: 30000,
 };
 
 export function DEFAULT_FORGE_UPGRADES(): ForgeUpgrades {
@@ -127,17 +128,17 @@ export function getHammerForgiveness(hammerLevel: number): {
   okAbs: number;
 } {
   const level = Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(hammerLevel || 1)));
-  const zoneScale = 1 + (level - 1) * 0.225; // 1.0 -> 1.9
-  const speedScale = Number((1 - (level - 1) * 0.075).toFixed(3)); // 1.0 -> 0.70
+  const zoneScale = 1 + (level - 1) * 0.225; // 1.0 -> 2.125
+  const speedScale = Number((1 - (level - 1) * 0.075).toFixed(3)); // 1.0 -> 0.625
   return {
     level,
     zoneScale,
     speedScale,
-    godAbs: Math.min(0.1, Number((0.04 * zoneScale).toFixed(4))),
-    perfectAbs: Math.min(0.24, Number((0.12 * zoneScale).toFixed(4))),
-    greatAbs: Math.min(0.46, Number((0.25 * zoneScale).toFixed(4))),
-    goodAbs: Math.min(0.72, Number((0.44 * zoneScale).toFixed(4))),
-    okAbs: Math.min(0.9, Number((0.68 * zoneScale).toFixed(4))),
+    godAbs: Math.min(0.11, Number((0.04 * zoneScale).toFixed(4))),
+    perfectAbs: Math.min(0.27, Number((0.12 * zoneScale).toFixed(4))),
+    greatAbs: Math.min(0.5, Number((0.25 * zoneScale).toFixed(4))),
+    goodAbs: Math.min(0.78, Number((0.44 * zoneScale).toFixed(4))),
+    okAbs: Math.min(0.94, Number((0.68 * zoneScale).toFixed(4))),
   };
 }
 
@@ -153,19 +154,19 @@ export function getBellowsForgiveness(bellowsLevel: number): {
   tepidDist: number;
 } {
   const level = Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(bellowsLevel || 1)));
-  const zoneScale = 1 + (level - 1) * 0.25; // 1.0 -> 2.0
-  const coolRateMult = Number((1 - (level - 1) * 0.115).toFixed(3)); // 1.0 -> 0.54
-  const pumpBoost = Number((FORGE_HEAT_PUMP_BOOST - (level - 1) * 0.011).toFixed(4)); // 0.135 -> 0.091
+  const zoneScale = 1 + (level - 1) * 0.25; // 1.0 -> 2.25
+  const coolRateMult = Number((1 - (level - 1) * 0.115).toFixed(3)); // 1.0 -> 0.425
+  const pumpBoost = Number((FORGE_HEAT_PUMP_BOOST - (level - 1) * 0.011).toFixed(4)); // 0.135 -> 0.080
   return {
     level,
     zoneScale,
     coolRateMult,
     pumpBoost,
-    whiteHotDist: Math.min(0.1, Number((0.04 * zoneScale).toFixed(4))),
-    idealDist: Math.min(0.2, Number((0.1 * zoneScale).toFixed(4))),
-    glowingDist: Math.min(0.3, Number((0.18 * zoneScale).toFixed(4))),
-    warmDist: Math.min(0.42, Number((0.3 * zoneScale).toFixed(4))),
-    tepidDist: Math.min(0.47, Number((0.42 * zoneScale).toFixed(4))),
+    whiteHotDist: Math.min(0.11, Number((0.04 * zoneScale).toFixed(4))),
+    idealDist: Math.min(0.23, Number((0.1 * zoneScale).toFixed(4))),
+    glowingDist: Math.min(0.34, Number((0.18 * zoneScale).toFixed(4))),
+    warmDist: Math.min(0.43, Number((0.3 * zoneScale).toFixed(4))),
+    tepidDist: Math.min(0.48, Number((0.42 * zoneScale).toFixed(4))),
   };
 }
 

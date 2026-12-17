@@ -506,7 +506,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
             </h2>
             <p className="text-xs text-[#b9afa5] mt-0.5">
               {stage === 'setup' &&
-                `Load ${maxSlots === 1 ? '1 metal (upgrade Anvil in Backpack for up to 5 slots)' : `1 to ${maxSlots} metals`}, heat, hammer, and launch into the quench barrel.`}
+                `Load ${maxSlots === 1 ? '1 metal (upgrade Anvil in Backpack for up to 6 slots)' : `1 to ${maxSlots} metals`}, heat, hammer, and launch into the quench barrel.`}
               {stage === 'heating' &&
                 'Pump the bellows for 5 seconds! Keep the heat line near the center (+40 max) without overheating.'}
               {stage === 'sludge' &&
@@ -804,8 +804,8 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                     )}
                   </div>
 
-                  {/* 5 Metal Slots (locked beyond current Anvil level) */}
-                  <div className="grid grid-cols-5 gap-2" data-testid="forge-crucible">
+                  {/* 6 Metal Slots (locked beyond current Anvil level) */}
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2" data-testid="forge-crucible">
                     {Array.from({ length: MAX_FORGE_ORES }).map((_, idx) => {
                       if (idx >= maxSlots) {
                         return (
@@ -916,7 +916,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                       </div>
                     ) : (
                       <p className="text-xs text-[#8f857c] leading-relaxed">
-                        Select 1 to 5 ores or smelted alloys on the left to preview your base item.
+                        Select 1 to 6 ores or smelted alloys on the left to preview your base item.
                         Alloys condense 3 ores (-28% power) into 1 slot to pack more metal into the forge!
                       </p>
                     )}

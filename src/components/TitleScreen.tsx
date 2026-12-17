@@ -1,22 +1,27 @@
 import React from 'react';
-import { Settings } from 'lucide-react';
+import { FolderOpen, Settings } from 'lucide-react';
 import { ForgeCrestSvg } from './PixelIcons';
+import { MAX_SAVE_SLOTS } from '../game/logic';
 
 interface TitleScreenProps {
   hasSavedProgress: boolean;
   maxDepthReached: number;
+  saveSlotCount: number;
   isTouchDevice?: boolean;
   onContinue: () => void;
   onNewGame: () => void;
+  onOpenSaveSlots: () => void;
   onOpenSettings: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   hasSavedProgress,
   maxDepthReached,
+  saveSlotCount,
   isTouchDevice = false,
   onContinue,
   onNewGame,
+  onOpenSaveSlots,
   onOpenSettings,
 }) => {
   return (
@@ -58,6 +63,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </button>
                 <button
                   type="button"
+                  data-testid="title-new-game-btn"
                   onClick={onNewGame}
                   className="px-5 py-3 font-pixel text-xs bg-[#241e26]/90 hover:bg-[#332a36] text-[#f5efe6] border-2 border-[#6b5a52] transition-colors cursor-pointer whitespace-nowrap"
                 >
@@ -74,6 +80,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 Start Game
               </button>
             )}
+            <button
+              type="button"
+              data-testid="title-save-slots-btn"
+              onClick={onOpenSaveSlots}
+              className="px-4 py-3 font-pixel text-xs bg-[#241e26]/90 hover:bg-[#332a36] text-[#fde68a] border-2 border-[#6b5a52] transition-colors cursor-pointer flex items-center gap-2 whitespace-nowrap"
+            >
+              <FolderOpen className="w-4 h-4" />
+              <span>Save Slots ({saveSlotCount}/{MAX_SAVE_SLOTS})</span>
+            </button>
             <button
               type="button"
               onClick={onOpenSettings}

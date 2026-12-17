@@ -36,6 +36,7 @@ import type {
   OreInventory,
   OreNode,
   OreRarity,
+  QuenchResult,
   SocketGem,
 } from './types';
 
@@ -169,7 +170,7 @@ export function getBellowsForgiveness(bellowsLevel: number): {
 }
 
 export const FORGE_STRIKE_COUNT = 3;
-export const FORGE_MAX_QUALITY_POINTS = 70;
+export const FORGE_MAX_QUALITY_POINTS = 85;
 export const FORGE_NEEDLE_BASE_SPEED = 1.85;
 export const FORGE_NEEDLE_STEP_SPEED = 0.3;
 export const FORGE_HEAT_DURATION_SEC = 5;
@@ -723,6 +724,244 @@ export function getQualityLabel(qualityPoints: number): string {
   if (qualityPoints >= 20) return 'Fine';
   if (qualityPoints >= 8) return 'Tempered';
   return 'Crude';
+}
+
+export const QUENCH_CANVAS_W = 520;
+export const QUENCH_CANVAS_H = 230;
+export const QUENCH_BARREL_X = 115;
+export const QUENCH_BARREL_HALF_W = 44;
+export const QUENCH_BARREL_RIM_Y = 148;
+export const QUENCH_GROUND_Y = 188;
+export const QUENCH_LAUNCH_X = 425;
+export const QUENCH_LAUNCH_Y = 166;
+export const QUENCH_GRAVITY = 520;
+export const QUENCH_MAX_POINTS = 15;
+export const QUENCH_DIRT_PENALTY = -5;
+
+export interface QuenchAimState {
+  angleRad: number;
+  speed: number;
+  vx: number;
+  vy: number;
+  wobbleOffset: number;
+}
+
+export interface QuenchProjectileState {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  prevX: number;
+  prevY: number;
+  rotation: number;
+}
+
+export function getQuenchAimState(timeSec: number): QuenchAimState {
+  const sweep = Math.sin(timeSec * 1.25);
+  const wobble = Math.sin(timeSec * 6.4) * 0.065 + Math.cos(timeSec * 10.2) * 0.035;
+  const angleRad = 0.77 + sweep * 0.1 + wobble * 0.34;
+  const speed = 410 + sweep * 94 + wobble * 34;
+  return {
+    angleRad,
+    speed,
+    vx: -Math.cos(angleRad) * speed,
+    vy: -Math.sin(angleRad) * speed,
+    wobbleOffset: wobble,
+  };
+}
+
+export function evaluateQuenchBarrelHit(landingX: number): QuenchResult {
+  const dist = Math.abs(landingX - QUENCH_BARREL_X);
+  const ratio = Math.min(1, dist / QUENCH_BARREL_HALF_W);
+  if (ratio <= 0.28) {
+    return {
+      outcome: 'barrel',
+      label: 'Bullseye Quench!',
+      points: QUENCH_MAX_POINTS,
+      color: '#fef08a',
+      landingX,
+      accuracyRatio: ratio,
+    };
+  }
+  if (ratio <= 0.56) {
+    return {
+      outcome: 'barrel',
+      label: 'Clean Splash!',
+      points: 12,
+      color: '#4ade80',
+      landingX,
+      accuracyRatio: ratio,
+    };
+  }
+  if (ratio <= 0.82) {
+    return {
+      outcome: 'barrel',
+      label: 'Quenched',
+      points: 8,
+      color: '#38bdf8',
+      landingX,
+      accuracyRatio: ratio,
+    };
+  }
+  return {
+    outcome: 'barrel',
+    label: 'Rim Splash',
+    points: 4,
+    color: '#fbbf24',
+    landingX,
+    accuracyRatio: ratio,
+  };
+}
+
+export function evaluateQuenchDirtHit(landingX: number): QuenchResult {
+  return {
+    outcome: 'dirt',
+    label: 'Landed in Dirt!',
+    points: QUENCH_DIRT_PENALTY,
+    color: '#f97316',
+    landingX,
+    accuracyRatio: 1,
+  };
+}
+
+export function evaluateQuenchAtmosphere(exitX: number): QuenchResult {
+  return {
+    outcome: 'atmosphere',
+    label: 'Blasted Into Orbit!',
+    points: 0,
+    color: '#f87171',
+    landingX: exitX,
+    accuracyRatio: 1,
+  };
+}
+
+export function stepQuenchProjectile(
+  state: QuenchProjectileState,
+  dt: number,
+): { next: QuenchProjectileState; result: QuenchResult | null } {
+  const safeDt = Math.max(0, Math.min(0.05, dt));
+  const prevX = state.x;
+  const prevY = state.y;
+  const nextVy = state.vy + QUENCH_GRAVITY * safeDt;
+  const nextX = prevX + state.vx * safeDt;
+  const nextY = prevY + nextVy * safeDt;
+  const next: QuenchProjectileState = {
+    x: nextX,
+    y: nextY,
+    vx: state.vx,
+    vy: nextVy,
+    prevX,
+    prevY,
+    rotation: state.rotation + 7.5 * safeDt,
+  };
+
+  if (nextX < -18 || nextX > QUENCH_CANVAS_W + 18 || (nextY < -14 && nextVy < -25)) {
+    const clampedExitX = Math.max(24, Math.min(QUENCH_CANVAS_W - 24, nextX));
+    return {
+      next,
+      result: evaluateQuenchAtmosphere(clampedExitX),
+    };
+  }
+
+  if (nextVy > 0 && prevY <= QUENCH_BARREL_RIM_Y && nextY >= QUENCH_BARREL_RIM_Y) {
+    const frac = nextY === prevY ? 1 : (QUENCH_BARREL_RIM_Y - prevY) / (nextY - prevY);
+    const crossX = prevX + (nextX - prevX) * frac;
+    if (Math.abs(crossX - QUENCH_BARREL_X) <= QUENCH_BARREL_HALF_W) {
+      return {
+        next: { ...next, x: crossX, y: QUENCH_BARREL_RIM_Y + 4 },
+        result: evaluateQuenchBarrelHit(crossX),
+      };
+    }
+  }
+
+  if (nextY >= QUENCH_GROUND_Y) {
+    const landingX =
+      Math.abs(nextX - QUENCH_BARREL_X) < QUENCH_BARREL_HALF_W
+        ? nextX < QUENCH_BARREL_X
+          ? QUENCH_BARREL_X - QUENCH_BARREL_HALF_W - 8
+          : QUENCH_BARREL_X + QUENCH_BARREL_HALF_W + 8
+        : nextX;
+    if (landingX < 18 || landingX > QUENCH_CANVAS_W - 18) {
+      return {
+        next,
+        result: evaluateQuenchAtmosphere(Math.max(24, Math.min(QUENCH_CANVAS_W - 24, landingX))),
+      };
+    }
+    return {
+      next: { ...next, x: landingX, y: QUENCH_GROUND_Y },
+      result: evaluateQuenchDirtHit(landingX),
+    };
+  }
+
+  return { next, result: null };
+}
+
+export const MAX_SAVE_SLOTS = 3;
+
+export interface StoredSaveSlot<T = unknown> {
+  id: string;
+  name: string;
+  savedAt: number;
+  maxDepthReached: number;
+  gold: number;
+  itemsForged: number;
+  weaponName: string;
+  data: T;
+}
+
+export function normalizeSaveSlotName(
+  rawName: string,
+  fallback = 'Smithy Save',
+): string {
+  const cleaned = rawName.replace(/\s+/g, ' ').trim().slice(0, 28);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+export function upsertSaveSlot<T>(
+  slots: readonly StoredSaveSlot<T>[],
+  newSlot: StoredSaveSlot<T>,
+  replaceSlotId?: string,
+): StoredSaveSlot<T>[] {
+  const cleanSlot: StoredSaveSlot<T> = {
+    ...newSlot,
+    name: normalizeSaveSlotName(
+      newSlot.name,
+      `Depth ${Math.max(1, newSlot.maxDepthReached)} Smithy`,
+    ),
+  };
+  if (replaceSlotId) {
+    const idx = slots.findIndex((s) => s.id === replaceSlotId);
+    if (idx !== -1) {
+      return slots.map((s, i) => (i === idx ? cleanSlot : s));
+    }
+  }
+  if (slots.length < MAX_SAVE_SLOTS) {
+    return [cleanSlot, ...slots];
+  }
+  let oldestIdx = 0;
+  for (let i = 1; i < slots.length; i++) {
+    if (slots[i].savedAt < slots[oldestIdx].savedAt) {
+      oldestIdx = i;
+    }
+  }
+  return slots.map((s, i) => (i === oldestIdx ? cleanSlot : s));
+}
+
+export function renameSaveSlot<T>(
+  slots: readonly StoredSaveSlot<T>[],
+  slotId: string,
+  newName: string,
+): StoredSaveSlot<T>[] {
+  const trimmed = newName.replace(/\s+/g, ' ').trim().slice(0, 28);
+  if (!trimmed) return [...slots];
+  return slots.map((s) => (s.id === slotId ? { ...s, name: trimmed } : s));
+}
+
+export function deleteSaveSlot<T>(
+  slots: readonly StoredSaveSlot<T>[],
+  slotId: string,
+): StoredSaveSlot<T>[] {
+  return slots.filter((s) => s.id !== slotId);
 }
 
 export interface RedeemCodeContext {

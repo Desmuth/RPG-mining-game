@@ -90,6 +90,19 @@ import {
   GEM_EVOLVED_ELEMENTAL_DAMAGE,
   TOPAZ_CHAIN_MAX_TARGETS,
   selectLightningChainTargets,
+  FORGE_MAX_QUALITY_POINTS,
+  MAX_SAVE_SLOTS,
+  QUENCH_BARREL_X,
+  QUENCH_DIRT_PENALTY,
+  QUENCH_LAUNCH_X,
+  QUENCH_LAUNCH_Y,
+  QUENCH_MAX_POINTS,
+  deleteSaveSlot,
+  evaluateQuenchBarrelHit,
+  getQuenchAimState,
+  renameSaveSlot,
+  stepQuenchProjectile,
+  upsertSaveSlot,
 } from './logic';
 import type { ForgedGearItem, SocketGem } from './types';
 
@@ -1090,4 +1103,101 @@ test('floor-clear descent lock, anvil 1-5 slots, hammer & bellows upgrades, gear
   assert.equal(getMaxForgeSlots(upRes.nextUpgrades.anvilLevel), 2);
   assert.equal(upgradeStation(1, DEFAULT_FORGE_UPGRADES(), 'anvil'), null);
 });
+
+test('save slots enforce a maximum of 3 slots, support naming/renaming/deleting, and replace oldest or chosen slot when full', () => {
+  assert.equal(MAX_SAVE_SLOTS, 3);
+  const makeSlot = (id: string, name: string, savedAt: number, depth = 1) => ({
+    id,
+    name,
+    savedAt,
+    maxDepthReached: depth,
+    gold: depth * 10,
+    itemsForged: depth,
+    weaponName: 'Iron Blade',
+    data: { depth },
+  });
+
+  let slots = upsertSaveSlot([], makeSlot('s1', '   Copper Run   ', 100, 3));
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].name, 'Copper Run');
+
+  // Empty custom name falls back cleanly
+  slots = upsertSaveSlot(slots, makeSlot('s2', '   ', 200, 7));
+  assert.equal(slots.length, 2);
+  assert.equal(slots[0].name, 'Depth 7 Smithy');
+
+  slots = upsertSaveSlot(slots, makeSlot('s3', 'Deep Dive', 300, 15));
+  assert.equal(slots.length, 3);
+
+  // Adding a 4th without replaceSlotId replaces the oldest slot (s1 at savedAt=100)
+  slots = upsertSaveSlot(slots, makeSlot('s4', 'Fourth Run', 400, 20));
+  assert.equal(slots.length, 3);
+  assert.ok(!slots.some((s) => s.id === 's1'));
+  assert.ok(slots.some((s) => s.id === 's4'));
+
+  // Targeted replacement overrides the requested slot
+  slots = upsertSaveSlot(slots, makeSlot('s5', 'Void Smith', 500, 28), 's2');
+  assert.equal(slots.length, 3);
+  assert.ok(!slots.some((s) => s.id === 's2'));
+  assert.ok(slots.some((s) => s.id === 's5' && s.name === 'Void Smith'));
+
+  // Rename & delete
+  slots = renameSaveSlot(slots, 's5', 'Mythic Forger');
+  assert.equal(slots.find((s) => s.id === 's5')?.name, 'Mythic Forger');
+  slots = deleteSaveSlot(slots, 's3');
+  assert.equal(slots.length, 2);
+});
+
+test('quench minigame scores center barrel bullseyes, penalizes dirt misses, and blasts way-off throws out of atmosphere', () => {
+  assert.equal(FORGE_MAX_QUALITY_POINTS, 85);
+  assert.equal(evaluateQuenchBarrelHit(QUENCH_BARREL_X).points, QUENCH_MAX_POINTS);
+  assert.ok(evaluateQuenchBarrelHit(QUENCH_BARREL_X + 32).points < QUENCH_MAX_POINTS);
+
+  const simulateShot = (vx: number, vy: number) => {
+    let proj = {
+      x: QUENCH_LAUNCH_X,
+      y: QUENCH_LAUNCH_Y,
+      vx,
+      vy,
+      prevX: QUENCH_LAUNCH_X,
+      prevY: QUENCH_LAUNCH_Y,
+      rotation: 0,
+    };
+    for (let i = 0; i < 200; i++) {
+      const step = stepQuenchProjectile(proj, 0.02);
+      proj = step.next;
+      if (step.result) return step.result;
+    }
+    return null;
+  };
+
+  // 1. Barrel bullseye shot (~413 speed at 0.8 rad hits center of barrel)
+  const angle = 0.8;
+  const bullseyeRes = simulateShot(-Math.cos(angle) * 413, -Math.sin(angle) * 413);
+  assert.ok(bullseyeRes !== null);
+  assert.equal(bullseyeRes.outcome, 'barrel');
+  assert.equal(bullseyeRes.points, QUENCH_MAX_POINTS);
+
+  // 2. Weak shot lands short on the courtyard dirt
+  const dirtRes = simulateShot(-Math.cos(angle) * 305, -Math.sin(angle) * 305);
+  assert.ok(dirtRes !== null);
+  assert.equal(dirtRes.outcome, 'dirt');
+  assert.equal(dirtRes.points, QUENCH_DIRT_PENALTY);
+
+  // 3. Overshot high-power throw flies out of the atmosphere & loses item
+  const atmoRes = simulateShot(-Math.cos(angle) * 580, -Math.sin(angle) * 580);
+  assert.ok(atmoRes !== null);
+  assert.equal(atmoRes.outcome, 'atmosphere');
+  assert.equal(atmoRes.points, 0);
+
+  // 4. Aim sweep covers barrel, dirt, and atmosphere outcomes across a cycle
+  const seen = new Set<string>();
+  for (let t = 0; t < 4.0; t += 0.05) {
+    const aim = getQuenchAimState(t);
+    const out = simulateShot(aim.vx, aim.vy);
+    if (out) seen.add(out.outcome);
+  }
+  assert.ok(seen.has('barrel') && seen.has('dirt') && seen.has('atmosphere'));
+});
+
 

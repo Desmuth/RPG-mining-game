@@ -20,6 +20,7 @@ import {
   DEFAULT_FORGE_UPGRADES,
   FURNACE_UNLOCK_DEPTH,
   GEM_SYSTEM_UNLOCK_DEPTH,
+  MAX_SAVE_SLOTS,
   MAX_STATION_UPGRADE_LEVEL,
   TOPAZ_CHAIN_MAX_TARGETS,
   applyCaveDefeat,
@@ -32,6 +33,7 @@ import {
   consumeGearDurability,
   countLivingEnemies,
   deductCrucibleIngredients,
+  deleteSaveSlot,
   equipWeaponPreservingGem,
   evolveGem,
   evolveWeaponInfusedGem,
@@ -48,6 +50,7 @@ import {
   isFurnaceUnlocked,
   isGemSystemUnlocked,
   redeemSecretCode,
+  renameSaveSlot,
   rollPickaxeOreDropAmount,
   selectLightningChainTargets,
   sellGearFromBackpack,
@@ -56,7 +59,9 @@ import {
   upgradeGem,
   upgradeStation,
   upgradeWeaponInfusedGem,
+  upsertSaveSlot,
   type RedeemCodeResult,
+  type StoredSaveSlot,
 } from './logic';
 import { sound } from './audio';
 import {
@@ -88,6 +93,7 @@ import type {
   Pickup,
   Projectile,
   RunStats,
+  SaveSlotSummary,
   SocketGem,
   ToolSlot,
   ZoneKind,
@@ -146,6 +152,7 @@ export interface SaveData {
 }
 
 const SAVE_KEY = 'hearth_hollow_save_v2';
+const SAVE_SLOTS_KEY = 'hearth_hollow_save_slots_v1';
 const SETTINGS_KEY = 'hearth_hollow_settings_v1';
 
 const PARTICLE_POOL_SIZE = 240;
@@ -227,6 +234,7 @@ export class GameEngine {
   private backpackGear: ForgedGearItem[] = [];
   private upgrades: ForgeUpgrades = DEFAULT_FORGE_UPGRADES();
   private defeatedBossDepths: number[] = [];
+  private saveSlots: StoredSaveSlot<SaveData>[] = [];
   private lightningArcs: Array<{
     x1: number;
     y1: number;
@@ -688,6 +696,78 @@ export class GameEngine {
     this.canvas.focus();
     this.enterSurface(true);
     this.syncBodyState();
+    this.pushHud(true);
+  }
+
+  public getSaveSlotSummaries(): SaveSlotSummary[] {
+    return this.saveSlots.map(({ data: _data, ...summary }) => summary);
+  }
+
+  public saveCurrentToSlot(name: string, replaceSlotId?: string): SaveSlotSummary | null {
+    const data = this.buildSaveData();
+    const fallbackName = `Depth ${Math.max(1, this.stats.maxDepthReached)} Smithy`;
+    const slot: StoredSaveSlot<SaveData> = {
+      id: `slot_${Date.now()}_${Math.floor(Math.random() * 100000)}`,
+      name: name.trim() || fallbackName,
+      savedAt: Date.now(),
+      maxDepthReached: this.stats.maxDepthReached,
+      gold: this.gold,
+      itemsForged: this.stats.itemsForged,
+      weaponName: this.weapon.name,
+      data,
+    };
+    this.saveSlots = upsertSaveSlot(this.saveSlots, slot, replaceSlotId);
+    this.persistSaveSlots();
+    this.showToast(`Saved "${slot.name}" to Save Slot`);
+    this.hudDirty = true;
+    this.pushHud(true);
+    const { data: _ignored, ...summary } = slot;
+    return summary;
+  }
+
+  public archiveAndStartNewGame(saveName: string, replaceSlotId?: string): void {
+    if (this.hasSavedProgress()) {
+      this.saveCurrentToSlot(saveName, replaceSlotId);
+    }
+    this.startGame(true);
+  }
+
+  public loadSaveSlot(slotId: string): boolean {
+    const target = this.saveSlots.find((s) => s.id === slotId);
+    if (!target) return false;
+    this.resetProgress(false);
+    this.applySaveData(target.data);
+    this.saveToStorage();
+    this.phase = 'playing';
+    this.forgeOpen = false;
+    this.furnaceOpen = false;
+    this.gemModalOpen = false;
+    this.backpackOpen = false;
+    this.settingsOpen = false;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.canvas.focus();
+    this.enterSurface(true);
+    this.showToast(`Loaded "${target.name}"!`);
+    this.syncBodyState();
+    this.pushHud(true);
+    return true;
+  }
+
+  public renameSaveSlotById(slotId: string, newName: string): void {
+    this.saveSlots = renameSaveSlot(this.saveSlots, slotId, newName);
+    this.persistSaveSlots();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public deleteSaveSlotById(slotId: string): void {
+    this.saveSlots = deleteSaveSlot(this.saveSlots, slotId);
+    this.persistSaveSlots();
+    this.hudDirty = true;
     this.pushHud(true);
   }
 
@@ -1314,7 +1394,7 @@ export class GameEngine {
     return true;
   }
 
-  private resetProgress(): void {
+  private resetProgress(persist = true): void {
     this.stash = EMPTY_INVENTORY();
     this.satchel = EMPTY_INVENTORY();
     this.alloys = [];
@@ -1342,7 +1422,9 @@ export class GameEngine {
       gemsFound: 0,
     };
     this.lastDeathLostOres = 0;
-    this.saveToStorage();
+    if (persist) {
+      this.saveToStorage();
+    }
   }
 
   private enterSurface(healFull: boolean): void {
@@ -3882,6 +3964,7 @@ export class GameEngine {
       lastDeathLostOres: this.lastDeathLostOres,
       entryDepth: this.entryDepth,
       defeatedBossDepths: [...this.defeatedBossDepths],
+      saveSlots: this.getSaveSlotSummaries(),
       stats: { ...this.stats },
     });
   }
@@ -3911,23 +3994,152 @@ export class GameEngine {
     }
   }
 
+  private buildSaveData(): SaveData {
+    return {
+      stash: { ...this.stash },
+      alloys: [...this.alloys],
+      essences: this.essences,
+      gems: [...this.gems],
+      gold: this.gold,
+      backpackGear: [...this.backpackGear],
+      upgrades: { ...this.upgrades },
+      defeatedBossDepths: [...this.defeatedBossDepths],
+      weapon: { ...this.weapon },
+      pickaxe: { ...this.pickaxe },
+      armor: { ...this.armor },
+      stats: { ...this.stats },
+      entryDepth: this.entryDepth,
+    };
+  }
+
+  private applySaveData(parsed: Partial<SaveData>): void {
+    if (parsed.stash) {
+      const clean = EMPTY_INVENTORY();
+      for (const id of ORE_ORDER) {
+        clean[id] = Number(parsed.stash[id] ?? 0);
+      }
+      this.stash = clean;
+    }
+    if (Array.isArray(parsed.alloys)) {
+      this.alloys = parsed.alloys.filter(
+        (a): a is ForgedAlloy =>
+          Boolean(a && typeof a.id === 'string' && typeof a.name === 'string' && typeof a.forgePower === 'number'),
+      );
+    }
+    if (typeof parsed.essences === 'number' && Number.isFinite(parsed.essences)) {
+      this.essences = Math.max(0, Math.floor(parsed.essences));
+    }
+    if (typeof parsed.gold === 'number' && Number.isFinite(parsed.gold)) {
+      this.gold = Math.max(0, Math.floor(parsed.gold));
+    }
+    if (Array.isArray(parsed.backpackGear)) {
+      this.backpackGear = parsed.backpackGear
+        .filter(
+          (g): g is ForgedGearItem =>
+            Boolean(g && typeof g.name === 'string' && typeof g.category === 'string'),
+        )
+        .map((g) => this.normalizeGearItem(g))
+        .filter((g) => getGearDurability(g) > 0);
+    }
+    if (parsed.upgrades) {
+      this.upgrades = {
+        anvilLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.anvilLevel ?? 1))),
+        hammerLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.hammerLevel ?? 1))),
+        bellowsLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.bellowsLevel ?? 1))),
+      };
+    }
+    if (Array.isArray(parsed.defeatedBossDepths)) {
+      this.defeatedBossDepths = parsed.defeatedBossDepths.filter(
+        (d): d is number => typeof d === 'number' && Number.isFinite(d) && d >= 1,
+      );
+    }
+    if (Array.isArray(parsed.gems)) {
+      this.gems = parsed.gems
+        .filter(
+          (g): g is SocketGem =>
+            Boolean(
+              g &&
+                typeof g.id === 'string' &&
+                typeof g.type === 'string' &&
+                g.type in GEMS &&
+                typeof g.level === 'number',
+            ),
+        )
+        .map((g) => {
+          const level = Math.max(1, Math.min(MAX_GEM_LEVEL, Math.round(g.level)));
+          return {
+            id: g.id,
+            type: g.type as GemType,
+            level,
+            evolved: level >= MAX_GEM_LEVEL && Boolean(g.evolved),
+          };
+        });
+    }
+    if (parsed.weapon && typeof parsed.weapon.damage === 'number') {
+      this.weapon = this.normalizeGearItem(parsed.weapon);
+    }
+    if (parsed.pickaxe && typeof parsed.pickaxe.minePower === 'number') {
+      this.pickaxe = this.normalizeGearItem(parsed.pickaxe);
+    }
+    if (parsed.armor && typeof parsed.armor.maxHp === 'number') {
+      this.armor = this.normalizeGearItem(parsed.armor);
+    }
+    if (typeof parsed.entryDepth === 'number') {
+      this.entryDepth = Math.max(1, Math.min(MAX_CAVE_DEPTH, parsed.entryDepth));
+    }
+    if (parsed.stats) {
+      this.stats = {
+        maxDepthReached: parsed.stats.maxDepthReached ?? 1,
+        oresMined: parsed.stats.oresMined ?? 0,
+        monstersDefeated: parsed.stats.monstersDefeated ?? 0,
+        itemsForged: parsed.stats.itemsForged ?? 0,
+        alloysSmelted: parsed.stats.alloysSmelted ?? 0,
+        essencesCollected: parsed.stats.essencesCollected ?? 0,
+        gemsFound: parsed.stats.gemsFound ?? 0,
+      };
+    }
+    this.maxHp = this.armor.maxHp || 100;
+    this.hp = this.maxHp;
+  }
+
+  private persistSaveSlots(): void {
+    try {
+      localStorage.setItem(
+        SAVE_SLOTS_KEY,
+        JSON.stringify(this.saveSlots.slice(0, MAX_SAVE_SLOTS)),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  private loadSaveSlotsFromStorage(): void {
+    try {
+      const raw = localStorage.getItem(SAVE_SLOTS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      this.saveSlots = parsed
+        .filter(
+          (s): s is StoredSaveSlot<SaveData> =>
+            Boolean(
+              s &&
+                typeof s.id === 'string' &&
+                typeof s.name === 'string' &&
+                typeof s.savedAt === 'number' &&
+                s.data &&
+                typeof s.data === 'object',
+            ),
+        )
+        .slice(0, MAX_SAVE_SLOTS);
+    } catch {
+      // ignore corrupt save slots
+    }
+  }
+
   private saveToStorage(): void {
     try {
-      const payload: SaveData = {
-        stash: this.stash,
-        alloys: this.alloys,
-        essences: this.essences,
-        gems: this.gems,
-        gold: this.gold,
-        backpackGear: this.backpackGear,
-        upgrades: this.upgrades,
-        defeatedBossDepths: this.defeatedBossDepths,
-        weapon: this.weapon,
-        pickaxe: this.pickaxe,
-        armor: this.armor,
-        stats: this.stats,
-        entryDepth: this.entryDepth,
-      };
+      const payload = this.buildSaveData();
       localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage quota errors
@@ -3936,97 +4148,12 @@ export class GameEngine {
 
   private loadFromStorage(): void {
     this.loadSettings();
+    this.loadSaveSlotsFromStorage();
     try {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<SaveData>;
-      if (parsed.stash) {
-        const clean = EMPTY_INVENTORY();
-        for (const id of ORE_ORDER) {
-          clean[id] = Number(parsed.stash[id] ?? 0);
-        }
-        this.stash = clean;
-      }
-      if (Array.isArray(parsed.alloys)) {
-        this.alloys = parsed.alloys.filter(
-          (a): a is ForgedAlloy =>
-            Boolean(a && typeof a.id === 'string' && typeof a.name === 'string' && typeof a.forgePower === 'number'),
-        );
-      }
-      if (typeof parsed.essences === 'number' && Number.isFinite(parsed.essences)) {
-        this.essences = Math.max(0, Math.floor(parsed.essences));
-      }
-      if (typeof parsed.gold === 'number' && Number.isFinite(parsed.gold)) {
-        this.gold = Math.max(0, Math.floor(parsed.gold));
-      }
-      if (Array.isArray(parsed.backpackGear)) {
-        this.backpackGear = parsed.backpackGear
-          .filter(
-            (g): g is ForgedGearItem =>
-              Boolean(g && typeof g.name === 'string' && typeof g.category === 'string'),
-          )
-          .map((g) => this.normalizeGearItem(g))
-          .filter((g) => getGearDurability(g) > 0);
-      }
-      if (parsed.upgrades) {
-        this.upgrades = {
-          anvilLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.anvilLevel ?? 1))),
-          hammerLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.hammerLevel ?? 1))),
-          bellowsLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.bellowsLevel ?? 1))),
-        };
-      }
-      if (Array.isArray(parsed.defeatedBossDepths)) {
-        this.defeatedBossDepths = parsed.defeatedBossDepths.filter(
-          (d): d is number => typeof d === 'number' && Number.isFinite(d) && d >= 1,
-        );
-      }
-      if (Array.isArray(parsed.gems)) {
-        this.gems = parsed.gems
-          .filter(
-            (g): g is SocketGem =>
-              Boolean(
-                g &&
-                  typeof g.id === 'string' &&
-                  typeof g.type === 'string' &&
-                  g.type in GEMS &&
-                  typeof g.level === 'number',
-              ),
-          )
-          .map((g) => {
-            const level = Math.max(1, Math.min(MAX_GEM_LEVEL, Math.round(g.level)));
-            return {
-              id: g.id,
-              type: g.type as GemType,
-              level,
-              evolved: level >= MAX_GEM_LEVEL && Boolean(g.evolved),
-            };
-          });
-      }
-      if (parsed.weapon && typeof parsed.weapon.damage === 'number') {
-        this.weapon = this.normalizeGearItem(parsed.weapon);
-      }
-      if (parsed.pickaxe && typeof parsed.pickaxe.minePower === 'number') {
-        this.pickaxe = this.normalizeGearItem(parsed.pickaxe);
-      }
-      if (parsed.armor && typeof parsed.armor.maxHp === 'number') {
-        this.armor = this.normalizeGearItem(parsed.armor);
-      }
-      if (typeof parsed.entryDepth === 'number') {
-        this.entryDepth = Math.max(1, Math.min(MAX_CAVE_DEPTH, parsed.entryDepth));
-      }
-      if (parsed.stats) {
-        this.stats = {
-          maxDepthReached: parsed.stats.maxDepthReached ?? 1,
-          oresMined: parsed.stats.oresMined ?? 0,
-          monstersDefeated: parsed.stats.monstersDefeated ?? 0,
-          itemsForged: parsed.stats.itemsForged ?? 0,
-          alloysSmelted: parsed.stats.alloysSmelted ?? 0,
-          essencesCollected: parsed.stats.essencesCollected ?? 0,
-          gemsFound: parsed.stats.gemsFound ?? 0,
-        };
-      }
-      this.maxHp = this.armor.maxHp || 100;
-      this.hp = this.maxHp;
+      this.applySaveData(parsed);
     } catch {
       // ignore corrupt save
     }

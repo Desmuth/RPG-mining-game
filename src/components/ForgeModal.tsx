@@ -39,10 +39,12 @@ import type {
   GearCategory,
   HudSnapshot,
   OreId,
+  QuenchResult,
 } from '../game/types';
 import { AnvilForgeStage } from './AnvilForgeStage';
 import { BellowsHearthStage } from './BellowsHearthStage';
 import { AlloyIngotIcon, ArmorIcon, OreGemIcon, PickaxeIcon, SwordIcon } from './PixelIcons';
+import { QuenchStage } from './QuenchStage';
 
 interface ForgeModalProps {
   hud: HudSnapshot;
@@ -57,7 +59,7 @@ interface ForgeModalProps {
   onClose: () => void;
 }
 
-type ForgeStage = 'setup' | 'heating' | 'sludge' | 'minigame' | 'result';
+type ForgeStage = 'setup' | 'heating' | 'sludge' | 'minigame' | 'quench' | 'quench_lost' | 'result';
 
 const TEMPLATE_META: Array<{
   category: GearCategory;
@@ -90,6 +92,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   const [heatResult, setHeatResult] = useState<ForgeHeatResult | null>(null);
   const [sludgeAlloys, setSludgeAlloys] = useState<ForgedAlloy[]>([]);
   const [strikes, setStrikes] = useState<ForgeStrikeResult[]>([]);
+  const [quenchResult, setQuenchResult] = useState<QuenchResult | null>(null);
   const [forgedItem, setForgedItem] = useState<ForgedGearItem | null>(null);
   const [equippedResult, setEquippedResult] = useState(false);
   const [storedResult, setStoredResult] = useState(false);
@@ -167,8 +170,11 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   }, [template, selectedIngredients, hud.alloys]);
 
   const runningQuality = useMemo(
-    () => (heatResult?.points ?? 0) + strikes.reduce((acc, s) => acc + s.points, 0),
-    [heatResult, strikes],
+    () =>
+      (heatResult?.points ?? 0) +
+      strikes.reduce((acc, s) => acc + s.points, 0) +
+      (quenchResult?.outcome === 'atmosphere' ? 0 : (quenchResult?.points ?? 0)),
+    [heatResult, strikes, quenchResult],
   );
 
   // Clean up pending finish timer on unmount
@@ -313,8 +319,24 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     setStrikes(nextStrikes);
 
     if (nextStrikes.length >= FORGE_STRIKE_COUNT) {
-      const strikePts = nextStrikes.reduce((sum, s) => sum + s.points, 0);
-      const totalPts = (heatResultRef.current?.points ?? 0) + strikePts;
+      finishTimerRef.current = window.setTimeout(() => {
+        slowMoRef.current = { remainingMs: 0, scale: 1 };
+        setSlowMoActive(false);
+        setQuenchResult(null);
+        setStage('quench');
+      }, fxCfg.finishDelayMs);
+    }
+  }, [stage, hud.settings.autoGodHit, hammerLevel]);
+
+  const handleQuenchComplete = useCallback(
+    (qRes: QuenchResult) => {
+      setQuenchResult(qRes);
+      if (qRes.outcome === 'atmosphere') {
+        setStage('quench_lost');
+        return;
+      }
+      const strikePts = strikesRef.current.reduce((sum, s) => sum + s.points, 0);
+      const totalPts = (heatResultRef.current?.points ?? 0) + strikePts + qRes.points;
       const created = computeForgedItem(
         template,
         selectedIngredients,
@@ -322,17 +344,13 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
         forgingAlloysRef.current,
       );
       onCompleteForge(created);
-
-      finishTimerRef.current = window.setTimeout(() => {
-        slowMoRef.current = { remainingMs: 0, scale: 1 };
-        setSlowMoActive(false);
-        setForgedItem(created);
-        setEquippedResult(false);
-        setStoredResult(false);
-        setStage('result');
-      }, fxCfg.finishDelayMs);
-    }
-  }, [stage, template, selectedIngredients, hud.settings.autoGodHit, hammerLevel, onCompleteForge]);
+      setForgedItem(created);
+      setEquippedResult(false);
+      setStoredResult(false);
+      setStage('result');
+    },
+    [template, selectedIngredients, onCompleteForge],
+  );
 
   // Allow Space/Enter to pump or strike during active stages, and Esc to close safely
   useEffect(() => {
@@ -351,6 +369,9 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
           e.stopPropagation();
           handleStrike();
         }
+        return;
+      }
+      if (stage === 'quench') {
         return;
       }
       if (e.code === 'Escape') {
@@ -398,6 +419,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     setSlowMoActive(false);
     setStrikes([]);
     setHeatResult(null);
+    setQuenchResult(null);
     setSludgeAlloys([]);
     setForgedItem(null);
     setEquippedResult(false);
@@ -432,6 +454,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     setSlowMoActive(false);
     setStrikes([]);
     setHeatResult(null);
+    setQuenchResult(null);
     setSludgeAlloys([]);
     setForgedItem(null);
     setEquippedResult(false);
@@ -483,18 +506,22 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
             </h2>
             <p className="text-xs text-[#b9afa5] mt-0.5">
               {stage === 'setup' &&
-                `Load ${maxSlots === 1 ? '1 metal (upgrade Anvil in Backpack for up to 5 slots)' : `1 to ${maxSlots} metals`}, pick a template, heat the metal, and hammer out gear.`}
+                `Load ${maxSlots === 1 ? '1 metal (upgrade Anvil in Backpack for up to 5 slots)' : `1 to ${maxSlots} metals`}, heat, hammer, and launch into the quench barrel.`}
               {stage === 'heating' &&
                 'Pump the bellows for 5 seconds! Keep the heat line near the center (+40 max) without overheating.'}
               {stage === 'sludge' &&
                 'Your crucible overheated and melted into slag — salvaged alloys have been recovered.'}
               {stage === 'minigame' &&
                 'Strike 3 times as the spark crosses the center sweet spot to raise gear quality.'}
+              {stage === 'quench' &&
+                'Launch the glowing metal from the right into the quench barrel on the left!'}
+              {stage === 'quench_lost' &&
+                'Your launch blasted right out of the atmosphere — the forged metal vanished with a star twinkle!'}
               {stage === 'result' &&
                 'Inspect your freshly quenched gear and equip or store it in your Backpack.'}
             </p>
           </div>
-          {stage !== 'minigame' && stage !== 'heating' && (
+          {stage !== 'minigame' && stage !== 'heating' && stage !== 'quench' && (
             <div className="flex items-center gap-2 shrink-0">
               {(() => {
                 const furnaceUnlocked = isFurnaceUnlocked(hud.stats.maxDepthReached);
@@ -907,7 +934,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                       : 'bg-[#1c161d] text-[#6c625b] border-[#3a302c] cursor-not-allowed'
                   }`}
                 >
-                  {canStart ? 'Start Forging (Heat + 3 Strikes)' : 'Add At Least 1 Metal'}
+                  {canStart ? 'Start Forging (Heat + 3 Strikes + Quench)' : 'Add At Least 1 Metal'}
                 </button>
               </div>
             </div>
@@ -937,7 +964,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-4 hearth-slot px-4 py-3">
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="px-2 py-0.5 bg-[#451a03] border border-[#f59e0b] font-pixel text-[10px] text-[#fde68a]">
-                    STEP 1/2 · HEAT METAL
+                    STEP 1/3 · HEAT METAL
                   </span>
                   <span className="px-2 py-0.5 border border-[#fb923c]/60 bg-[#241612] font-mono-num text-[10px] text-[#fdba74]">
                     Bellows Lv.{bellowsLevel}
@@ -1201,6 +1228,9 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
             {/* Crucible summary + Running Quality Score */}
             <div className="flex flex-wrap items-center justify-between gap-4 hearth-slot px-4 py-3">
               <div className="flex items-center gap-3">
+                <span className="px-2 py-0.5 bg-[#451a03] border border-[#f59e0b] font-pixel text-[10px] text-[#fde68a]">
+                  STEP 2/3 · HAMMER
+                </span>
                 <div className="flex items-center gap-1.5">
                   {selectedIngredients.map((ing, i) => {
                     if (ing.kind === 'ore') {
@@ -1464,8 +1494,112 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                 className="px-8 py-3 bg-[#d97706] hover:bg-[#f59e0b] active:translate-y-0.5 text-[#140e0a] font-pixel text-sm font-bold border-2 border-[#fef3c7] cursor-pointer disabled:opacity-50 select-none"
               >
                 {strikes.length >= FORGE_STRIKE_COUNT
-                  ? 'Quenching Blade...'
+                  ? 'Moving to Quench Barrel...'
                   : `Hammer Strike! (${FORGE_STRIKE_COUNT - strikes.length} left · Space)`}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STAGE 3B: QUENCH BARREL LAUNCH MINIGAME */}
+        {stage === 'quench' && (
+          <div className="p-4 sm:p-5 space-y-4 overflow-y-auto" data-testid="forge-quench">
+            <div className="flex flex-wrap items-center justify-between gap-4 hearth-slot px-4 py-3">
+              <div className="flex items-center gap-3">
+                <span className="px-2 py-0.5 bg-[#0c4a6e] border border-[#38bdf8] font-pixel text-[10px] text-[#bae6fd]">
+                  STEP 3/3 · QUENCH
+                </span>
+                <div className="text-xs text-[#d6cec4]">
+                  Quenching{' '}
+                  <span className="font-semibold text-[#fef3c7]">
+                    {template === 'weapon'
+                      ? 'Sword'
+                      : template === 'pickaxe'
+                        ? 'Pickaxe'
+                        : 'Armor'}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-5">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-[#9c9188]">
+                    Quality So Far
+                  </div>
+                  <div className="font-mono-num text-lg font-bold text-[#fde68a]">
+                    +{runningQuality}
+                    <span className="text-xs font-normal text-[#9c9188]">
+                      /{FORGE_MAX_QUALITY_POINTS}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-[#9c9188]">
+                    Current Rank
+                  </div>
+                  <div className="font-pixel text-sm text-[#4ade80]">
+                    {getQualityLabel(runningQuality)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <QuenchStage
+              template={template}
+              workpieceColor={
+                selectedIngredients[0]?.kind === 'alloy'
+                  ? (alloyById.get(selectedIngredients[0].alloyId)?.color ?? '#f59e0b')
+                  : selectedIngredients[0]?.kind === 'ore'
+                    ? ORES[selectedIngredients[0].oreId].color
+                    : '#ea580c'
+              }
+              workpieceHighlight={
+                selectedIngredients[0]?.kind === 'alloy'
+                  ? (alloyById.get(selectedIngredients[0].alloyId)?.highlight ?? '#fef08a')
+                  : selectedIngredients[0]?.kind === 'ore'
+                    ? ORES[selectedIngredients[0].oreId].highlight
+                    : '#fdba74'
+              }
+              onCompleteQuench={handleQuenchComplete}
+            />
+          </div>
+        )}
+
+        {/* STAGE 3C: QUENCH OVERSHOOT — LOST IN THE ATMOSPHERE */}
+        {stage === 'quench_lost' && (
+          <div className="p-5 sm:p-6 space-y-5 overflow-y-auto" data-testid="forge-quench-lost">
+            <div className="hearth-slot p-5 border-[#ef4444]/80 bg-[#1a0f18] flex items-center gap-4">
+              <div className="w-12 h-12 bg-[#090d1e] border-2 border-[#fde047] flex items-center justify-center shrink-0">
+                <Sparkles className="w-6 h-6 text-[#fef08a]" />
+              </div>
+              <div>
+                <div className="font-pixel text-xs uppercase tracking-wider text-[#fca5a5]">
+                  BLING! Out of the Atmosphere!
+                </div>
+                <h3 className="font-pixel text-lg text-[#fef3c7] mt-0.5">
+                  Forged Metal Lost in Orbit
+                </h3>
+                <p className="text-xs text-[#d6cec4] mt-1 leading-relaxed">
+                  You launched the glowing metal way past the quench barrel and straight out of the
+                  atmosphere! It vanished with a twinkle and the craft was lost.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                data-testid="quench-lost-retry-btn"
+                onClick={handleResetToSetup}
+                className="px-5 py-2.5 bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] font-pixel text-xs font-bold border-2 border-[#fef3c7] cursor-pointer"
+              >
+                Try Another Craft
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="hearth-slot px-4 py-2.5 font-pixel text-xs text-[#fde68a] hover:border-[#f59e0b] cursor-pointer"
+              >
+                Done
               </button>
             </div>
           </div>
@@ -1524,8 +1658,8 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               </div>
             </div>
 
-            {/* Heat + 3-Strike Summary */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {/* Heat + 3-Strike + Quench Summary */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               <div className="hearth-slot px-3 py-2 text-center border-[#f97316]/60">
                 <div className="text-[10px] uppercase tracking-wider text-[#fdba74]">
                   Heat-Up
@@ -1547,6 +1681,21 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                   </div>
                 </div>
               ))}
+              <div className="hearth-slot px-3 py-2 text-center border-[#38bdf8]/60" data-testid="result-quench-summary">
+                <div className="text-[10px] uppercase tracking-wider text-[#7dd3fc]">
+                  Quench
+                </div>
+                <div
+                  className="font-pixel text-xs mt-0.5"
+                  style={{ color: quenchResult?.color ?? '#38bdf8' }}
+                >
+                  {quenchResult?.label ?? 'Quenched'} (
+                  {(quenchResult?.points ?? 0) >= 0
+                    ? `+${quenchResult?.points ?? 0}`
+                    : quenchResult?.points}
+                  )
+                </div>
+              </div>
             </div>
 
             {/* Actions */}

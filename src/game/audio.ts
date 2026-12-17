@@ -251,6 +251,129 @@ class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.19);
   }
+
+  public playQuenchLaunch(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.14);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  public playQuenchSplash(points: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Water plunk + rising bubbly tone
+    const plunk = ctx.createOscillator();
+    const plunkGain = ctx.createGain();
+    plunk.type = 'sine';
+    plunk.frequency.setValueAtTime(190, now);
+    plunk.frequency.exponentialRampToValueAtTime(points >= 12 ? 780 : 540, now + 0.18);
+    plunkGain.gain.setValueAtTime(0.14, now);
+    plunkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    plunk.connect(plunkGain).connect(ctx.destination);
+    plunk.start(now);
+    plunk.stop(now + 0.23);
+
+    // Filtered steam hiss
+    const bufSize = Math.floor(ctx.sampleRate * 0.42);
+    const buffer = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / bufSize);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(2600, now);
+    filter.Q.setValueAtTime(1.2, now);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.12, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    noise.connect(filter).connect(noiseGain).connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.43);
+
+    if (points >= 12) {
+      [880, 1175].forEach((freq, idx) => {
+        const chime = ctx.createOscillator();
+        const cg = ctx.createGain();
+        const t = now + 0.08 + idx * 0.07;
+        chime.type = 'sine';
+        chime.frequency.setValueAtTime(freq, t);
+        cg.gain.setValueAtTime(0.09, t);
+        cg.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+        chime.connect(cg).connect(ctx.destination);
+        chime.start(t);
+        chime.stop(t + 0.26);
+      });
+    }
+  }
+
+  public playQuenchDirt(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(135, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.16);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  public playAtmosphereBling(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Cartoon rocket-out-of-sight whistle followed by crisp sparkling star "BLING!"
+    const whoosh = ctx.createOscillator();
+    const whooshGain = ctx.createGain();
+    whoosh.type = 'sine';
+    whoosh.frequency.setValueAtTime(520, now);
+    whoosh.frequency.exponentialRampToValueAtTime(220, now + 0.22);
+    whooshGain.gain.setValueAtTime(0.06, now);
+    whooshGain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+    whoosh.connect(whooshGain).connect(ctx.destination);
+    whoosh.start(now);
+    whoosh.stop(now + 0.24);
+
+    // Classic crystalline star twinkle "bling!"
+    [1568, 2093, 2637].forEach((freq, idx) => {
+      const star = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const sg = ctx.createGain();
+      const t = now + 0.14 + idx * 0.045;
+      star.type = 'sine';
+      overtone.type = 'triangle';
+      star.frequency.setValueAtTime(freq, t);
+      overtone.frequency.setValueAtTime(freq * 1.5, t);
+      sg.gain.setValueAtTime(idx === 2 ? 0.14 : 0.09, t);
+      sg.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+      star.connect(sg);
+      overtone.connect(sg);
+      sg.connect(ctx.destination);
+      star.start(t);
+      overtone.start(t);
+      star.stop(t + 0.46);
+      overtone.stop(t + 0.46);
+    });
+  }
 }
 
 export const sound = new SoundEngine();

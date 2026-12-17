@@ -1,14 +1,19 @@
 import React from 'react';
+import { MAX_SAVE_SLOTS } from '../game/logic';
 
 interface PauseModalProps {
+  saveSlotCount: number;
   onResume: () => void;
+  onOpenSaveSlots: () => void;
   onOpenSettings: () => void;
   onRestart: () => void;
   onTitle: () => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
+  saveSlotCount,
   onResume,
+  onOpenSaveSlots,
   onOpenSettings,
   onRestart,
   onTitle,
@@ -38,6 +43,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           </button>
           <button
             type="button"
+            data-testid="pause-save-slots-btn"
+            onClick={onOpenSaveSlots}
+            className="w-full py-2.5 px-4 font-pixel text-xs bg-[#241e26] hover:bg-[#332a36] text-[#fef08a] border-2 border-[#594a42] cursor-pointer"
+          >
+            Save / Load Slots ({saveSlotCount}/{MAX_SAVE_SLOTS})
+          </button>
+          <button
+            type="button"
             onClick={onOpenSettings}
             className="w-full py-2.5 px-4 font-pixel text-xs bg-[#241e26] hover:bg-[#332a36] text-[#fde68a] border-2 border-[#594a42] cursor-pointer"
           >
@@ -45,10 +58,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           </button>
           <button
             type="button"
+            data-testid="pause-new-game-btn"
             onClick={onRestart}
             className="w-full py-2.5 px-4 font-pixel text-xs bg-[#241e26] hover:bg-[#332a36] text-[#f5efe6] border-2 border-[#594a42] cursor-pointer"
           >
-            New Run
+            New Game
           </button>
           <button
             type="button"

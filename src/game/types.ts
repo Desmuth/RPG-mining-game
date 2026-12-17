@@ -154,6 +154,27 @@ export interface ForgeHeatResult {
   overheated: boolean;
 }
 
+export type QuenchOutcome = 'barrel' | 'dirt' | 'atmosphere';
+
+export interface QuenchResult {
+  outcome: QuenchOutcome;
+  label: string;
+  points: number;
+  color: string;
+  landingX: number;
+  accuracyRatio: number; // 0 = dead center, 1 = barrel edge
+}
+
+export interface SaveSlotSummary {
+  id: string;
+  name: string;
+  savedAt: number;
+  maxDepthReached: number;
+  gold: number;
+  itemsForged: number;
+  weaponName: string;
+}
+
 export interface OreDef {
   id: OreId;
   name: string;
@@ -356,5 +377,6 @@ export interface HudSnapshot {
   lastDeathLostOres: number;
   entryDepth?: number;
   defeatedBossDepths?: number[];
+  saveSlots?: SaveSlotSummary[];
   stats: RunStats;
 }

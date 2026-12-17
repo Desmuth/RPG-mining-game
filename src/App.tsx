@@ -6,6 +6,7 @@ import { GameHud } from './components/GameHud';
 import { GameOverModal } from './components/GameOverModal';
 import { GemForgeModal } from './components/GemForgeModal';
 import { PauseModal } from './components/PauseModal';
+import { SaveSlotsModal, type SaveSlotsModalMode } from './components/SaveSlotsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
@@ -67,6 +68,7 @@ const INITIAL_HUD: HudSnapshot = {
   activeBoss: null,
   lastDeathLostOres: 0,
   defeatedBossDepths: [],
+  saveSlots: [],
   stats: {
     maxDepthReached: 1,
     oresMined: 0,
@@ -85,6 +87,7 @@ export default function App() {
   const [hasSave, setHasSave] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(() => detectTouchMobileDevice());
   const [backpackTab, setBackpackTab] = useState<'inventory' | 'upgrades'>('inventory');
+  const [saveSlotsModalMode, setSaveSlotsModalMode] = useState<SaveSlotsModalMode | null>(null);
 
   useEffect(() => {
     const syncDevice = () => setIsTouchDevice(detectTouchMobileDevice());
@@ -123,8 +126,38 @@ export default function App() {
   };
 
   const handleNewGame = () => {
+    if (engineRef.current?.hasSavedProgress()) {
+      setSaveSlotsModalMode('archive_new_game');
+      return;
+    }
     engineRef.current?.startGame(true);
     setHasSave(false);
+  };
+
+  const handleConfirmArchiveNewGame = (saveName: string, replaceSlotId?: string) => {
+    engineRef.current?.archiveAndStartNewGame(saveName, replaceSlotId);
+    setHasSave(false);
+    setSaveSlotsModalMode(null);
+  };
+
+  const handleSaveCurrentToSlot = (saveName: string, replaceSlotId?: string) => {
+    engineRef.current?.saveCurrentToSlot(saveName, replaceSlotId);
+  };
+
+  const handleLoadSaveSlot = (slotId: string) => {
+    const ok = engineRef.current?.loadSaveSlot(slotId) ?? false;
+    if (ok) {
+      setHasSave(engineRef.current?.hasSavedProgress() ?? false);
+      setSaveSlotsModalMode(null);
+    }
+  };
+
+  const handleRenameSaveSlot = (slotId: string, newName: string) => {
+    engineRef.current?.renameSaveSlotById(slotId, newName);
+  };
+
+  const handleDeleteSaveSlot = (slotId: string) => {
+    engineRef.current?.deleteSaveSlotById(slotId);
   };
 
   const handleSelectTool = (tool: ToolSlot) => {
@@ -347,9 +380,11 @@ export default function App() {
         <TitleScreen
           hasSavedProgress={hasSave}
           maxDepthReached={hud.stats.maxDepthReached}
+          saveSlotCount={(hud.saveSlots ?? []).length}
           isTouchDevice={isTouchDevice}
           onContinue={handleContinue}
           onNewGame={handleNewGame}
+          onOpenSaveSlots={() => setSaveSlotsModalMode('manage')}
           onOpenSettings={handleOpenSettings}
         />
       )}
@@ -440,7 +475,9 @@ export default function App() {
 
       {hud.phase === 'paused' && (
         <PauseModal
+          saveSlotCount={(hud.saveSlots ?? []).length}
           onResume={handleResume}
+          onOpenSaveSlots={() => setSaveSlotsModalMode('manage')}
           onOpenSettings={handleOpenSettings}
           onRestart={handleNewGame}
           onTitle={handleTitle}
@@ -467,6 +504,21 @@ export default function App() {
           onSetEntryDepth={handleSetEntryDepth}
           onRedeemCode={handleRedeemCode}
           onClose={handleCloseSettings}
+        />
+      )}
+
+      {saveSlotsModalMode && (
+        <SaveSlotsModal
+          mode={saveSlotsModalMode}
+          saveSlots={hud.saveSlots ?? []}
+          canSaveCurrentRun={hasSave || hud.phase === 'playing' || hud.phase === 'paused'}
+          defaultArchiveName={`Depth ${hud.stats.maxDepthReached} Smithy`}
+          onConfirmArchiveNewGame={handleConfirmArchiveNewGame}
+          onSaveCurrentToSlot={handleSaveCurrentToSlot}
+          onLoadSlot={handleLoadSaveSlot}
+          onRenameSlot={handleRenameSaveSlot}
+          onDeleteSlot={handleDeleteSaveSlot}
+          onClose={() => setSaveSlotsModalMode(null)}
         />
       )}
     </main>

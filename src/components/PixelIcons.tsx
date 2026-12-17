@@ -63,20 +63,48 @@ export function PickaxeIcon({
 }) {
   return (
     <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      {/* Wooden handle */}
       <path
-        d="M4 20l9-9"
-        stroke="#a16207"
-        strokeWidth="3"
+        d="M4.2 19.8L14.5 9.5"
+        stroke="#78350f"
+        strokeWidth="3.2"
         strokeLinecap="round"
       />
       <path
-        d="M7 5c5 0 10 3 12 8l-3 1c-1.5-3.5-5-5.5-9-6V5z"
+        d="M4.8 19.2L14 10"
+        stroke="#b45309"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      {/* Curved double-pointed crescent pickaxe head */}
+      <path
+        d="M6.2 4.6C11.2 4.3 15.8 6.4 19.4 10.6L19.8 17.8C17.8 14.3 15.5 11.9 12.6 10.2C10.2 8.7 7.8 7.8 5.2 7.5L6.2 4.6Z"
         fill={color}
         stroke="#120d10"
-        strokeWidth="1.6"
+        strokeWidth="1.4"
         strokeLinejoin="round"
       />
-      <path d="M9 6.5c3.5.5 6.5 2.5 8 5.5" stroke={accent} strokeWidth="1.3" fill="none" />
+      {/* Sharp curved outer bevel */}
+      <path
+        d="M7.2 5.4C11.4 5.5 15.2 7.6 18.2 11.6L19.1 15.8"
+        stroke={accent}
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        fill="none"
+      />
+      {/* Iron haft collar */}
+      <rect
+        x="11.8"
+        y="7.4"
+        width="3.6"
+        height="3.6"
+        rx="0.5"
+        fill="#475569"
+        stroke="#120d10"
+        strokeWidth="1"
+      />
+      {/* Glint star near front point */}
+      <path d="M18.6 6.2v3M17.1 7.7h3" stroke="#ffffff" strokeWidth="1.2" strokeLinecap="round" />
     </svg>
   );
 }

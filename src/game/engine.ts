@@ -17,15 +17,20 @@ import {
   getLevelInRegion,
 } from './data';
 import {
+  DEFAULT_FORGE_UPGRADES,
   FURNACE_UNLOCK_DEPTH,
   GEM_SYSTEM_UNLOCK_DEPTH,
+  MAX_STATION_UPGRADE_LEVEL,
   TOPAZ_CHAIN_MAX_TARGETS,
   applyCaveDefeat,
   applyCaveTreasureDefeat,
   applyEnemyDamageReduction,
   bankSatchelToStash,
+  canDescendCaveFloor,
   computeMiningHit,
   computeWeaponHit,
+  consumeGearDurability,
+  countLivingEnemies,
   deductCrucibleIngredients,
   equipWeaponPreservingGem,
   evolveGem,
@@ -34,16 +39,22 @@ import {
   generateCaveFloor,
   getBossGemDropChance,
   getEnemyAbilityTimings,
+  getGearDurability,
+  getGearMaxDurability,
   getGemDisplayName,
   getGemElementalDamage,
+  getMaxForgeSlots,
   getMonsterEssenceDrop,
   isFurnaceUnlocked,
   isGemSystemUnlocked,
   redeemSecretCode,
   rollPickaxeOreDropAmount,
   selectLightningChainTargets,
+  sellGearFromBackpack,
+  sellOreFromStash,
   smeltAlloy,
   upgradeGem,
+  upgradeStation,
   upgradeWeaponInfusedGem,
   type RedeemCodeResult,
 } from './logic';
@@ -63,6 +74,7 @@ import type {
   CaveTileGrid,
   CrucibleIngredient,
   Enemy,
+  ForgeUpgrades,
   ForgedAlloy,
   ForgedGearItem,
   GamePhase,
@@ -122,6 +134,9 @@ export interface SaveData {
   alloys?: ForgedAlloy[];
   essences?: number;
   gems?: SocketGem[];
+  gold?: number;
+  backpackGear?: ForgedGearItem[];
+  upgrades?: ForgeUpgrades;
   defeatedBossDepths?: number[];
   weapon: ForgedGearItem;
   pickaxe: ForgedGearItem;
@@ -168,6 +183,7 @@ export class GameEngine {
   private forgeOpen = false;
   private furnaceOpen = false;
   private gemModalOpen = false;
+  private backpackOpen = false;
   private settingsOpen = false;
   private settings: GameSettings = {
     screenShake: true,
@@ -207,6 +223,9 @@ export class GameEngine {
   private satchelEssences = 0;
   private gems: SocketGem[] = [];
   private satchelGems: SocketGem[] = [];
+  private gold = 0;
+  private backpackGear: ForgedGearItem[] = [];
+  private upgrades: ForgeUpgrades = DEFAULT_FORGE_UPGRADES();
   private defeatedBossDepths: number[] = [];
   private lightningArcs: Array<{
     x1: number;
@@ -482,6 +501,7 @@ export class GameEngine {
       this.forgeOpen ||
       this.furnaceOpen ||
       this.gemModalOpen ||
+      this.backpackOpen ||
       this.settingsOpen
     ) {
       return;
@@ -519,6 +539,7 @@ export class GameEngine {
       this.forgeOpen ||
       this.furnaceOpen ||
       this.gemModalOpen ||
+      this.backpackOpen ||
       this.settingsOpen
     ) {
       return;
@@ -570,6 +591,10 @@ export class GameEngine {
         this.setGemModalOpen(false);
         return;
       }
+      if (this.backpackOpen) {
+        this.setBackpackOpen(false);
+        return;
+      }
       if (this.phase === 'playing') {
         this.setPaused(true);
       } else if (this.phase === 'paused') {
@@ -580,12 +605,16 @@ export class GameEngine {
 
     if (this.phase !== 'playing') return;
 
-    if (this.forgeOpen || this.furnaceOpen || this.gemModalOpen) {
+    if (this.forgeOpen || this.furnaceOpen || this.gemModalOpen || this.backpackOpen) {
       if (code === 'KeyE') {
         e.preventDefault();
         if (this.forgeOpen) this.setForgeOpen(false);
         if (this.furnaceOpen) this.setFurnaceOpen(false);
         if (this.gemModalOpen) this.setGemModalOpen(false);
+        if (this.backpackOpen) this.setBackpackOpen(false);
+      } else if (code === 'KeyB' && this.backpackOpen) {
+        e.preventDefault();
+        this.setBackpackOpen(false);
       }
       return;
     }
@@ -599,6 +628,9 @@ export class GameEngine {
     } else if (code === 'Tab') {
       e.preventDefault();
       this.setActiveTool(this.activeTool === 'weapon' ? 'pickaxe' : 'weapon');
+    } else if (code === 'KeyB') {
+      e.preventDefault();
+      this.setBackpackOpen(true);
     } else if (code === 'Space' || code === 'KeyJ') {
       e.preventDefault();
       this.attackBufferedTimer = 0.12;
@@ -630,6 +662,11 @@ export class GameEngine {
       this.alloys.length > 0 ||
       this.essences > 0 ||
       this.gems.length > 0 ||
+      this.gold > 0 ||
+      this.backpackGear.length > 0 ||
+      this.upgrades.anvilLevel > 1 ||
+      this.upgrades.hammerLevel > 1 ||
+      this.upgrades.bellowsLevel > 1 ||
       ORE_ORDER.some((id) => (this.stash[id] ?? 0) > 0)
     );
   }
@@ -642,6 +679,7 @@ export class GameEngine {
     this.forgeOpen = false;
     this.furnaceOpen = false;
     this.gemModalOpen = false;
+    this.backpackOpen = false;
     this.keysHeld.clear();
     this.mouseDown = false;
     if (document.activeElement instanceof HTMLElement) {
@@ -658,6 +696,7 @@ export class GameEngine {
     this.forgeOpen = false;
     this.furnaceOpen = false;
     this.gemModalOpen = false;
+    this.backpackOpen = false;
     this.keysHeld.clear();
     this.mouseDown = false;
     this.enterSurface(true);
@@ -680,6 +719,7 @@ export class GameEngine {
     this.forgeOpen = false;
     this.furnaceOpen = false;
     this.gemModalOpen = false;
+    this.backpackOpen = false;
     this.keysHeld.clear();
     this.mouseDown = false;
     this.enterSurface(true);
@@ -699,12 +739,14 @@ export class GameEngine {
     if (open) {
       this.furnaceOpen = false;
       this.gemModalOpen = false;
+      this.backpackOpen = false;
     }
     this.keysHeld.clear();
     this.mouseDown = false;
     this.touchMoveX = 0;
     this.touchMoveY = 0;
     this.touchAttackHeld = false;
+    this.syncBodyState();
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -720,12 +762,14 @@ export class GameEngine {
     if (open) {
       this.forgeOpen = false;
       this.gemModalOpen = false;
+      this.backpackOpen = false;
     }
     this.keysHeld.clear();
     this.mouseDown = false;
     this.touchMoveX = 0;
     this.touchMoveY = 0;
     this.touchAttackHeld = false;
+    this.syncBodyState();
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -736,12 +780,32 @@ export class GameEngine {
     if (open) {
       this.forgeOpen = false;
       this.furnaceOpen = false;
+      this.backpackOpen = false;
     }
     this.keysHeld.clear();
     this.mouseDown = false;
     this.touchMoveX = 0;
     this.touchMoveY = 0;
     this.touchAttackHeld = false;
+    this.syncBodyState();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setBackpackOpen(open: boolean): void {
+    if (this.phase !== 'playing') return;
+    this.backpackOpen = open;
+    if (open) {
+      this.forgeOpen = false;
+      this.furnaceOpen = false;
+      this.gemModalOpen = false;
+    }
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAttackHeld = false;
+    this.syncBodyState();
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -907,7 +971,8 @@ export class GameEngine {
   }
 
   public startForgeSession(ingredients: CrucibleIngredient[]): boolean {
-    const res = deductCrucibleIngredients(this.stash, this.alloys, ingredients);
+    const maxSlots = getMaxForgeSlots(this.upgrades.anvilLevel);
+    const res = deductCrucibleIngredients(this.stash, this.alloys, ingredients, maxSlots);
     if (!res) return false;
     this.stash = res.nextStash;
     this.alloys = res.nextAlloys;
@@ -959,35 +1024,162 @@ export class GameEngine {
     this.pushHud(true);
   }
 
+  private normalizeGearItem(item: ForgedGearItem): ForgedGearItem {
+    const maxDur = getGearMaxDurability(item);
+    const dur = getGearDurability({ ...item, maxDurability: maxDur });
+    return {
+      ...item,
+      id: item.id || `gear_${Date.now()}_${Math.floor(Math.random() * 100000)}`,
+      durability: dur,
+      maxDurability: maxDur,
+    };
+  }
+
   public equipForgedItem(item: ForgedGearItem, playAudio = true): void {
+    const normalized = this.normalizeGearItem(item);
     let returnedGemName = '';
-    if (item.category === 'weapon') {
-      const equipRes = equipWeaponPreservingGem(this.weapon, item, this.gems);
+
+    if (normalized.category === 'weapon') {
+      const prev = this.weapon;
+      const equipRes = equipWeaponPreservingGem(prev, normalized, this.gems);
       this.weapon = equipRes.nextWeapon;
       this.gems = equipRes.nextGems;
       if (equipRes.returnedGem) {
         returnedGemName = getGemDisplayName(equipRes.returnedGem);
       }
+      if (!prev.isStarter && getGearDurability(prev) > 0) {
+        const storedPrev: ForgedGearItem = { ...prev, infusedGem: undefined };
+        this.backpackGear = [...this.backpackGear, this.normalizeGearItem(storedPrev)];
+      }
       this.activeTool = 'weapon';
-    } else if (item.category === 'pickaxe') {
-      this.pickaxe = { ...item };
+    } else if (normalized.category === 'pickaxe') {
+      const prev = this.pickaxe;
+      if (!prev.isStarter && getGearDurability(prev) > 0) {
+        this.backpackGear = [...this.backpackGear, this.normalizeGearItem(prev)];
+      }
+      this.pickaxe = normalized;
       this.activeTool = 'pickaxe';
     } else {
-      this.armor = { ...item };
-      this.maxHp = item.maxHp || 100;
+      const prev = this.armor;
+      if (!prev.isStarter && getGearDurability(prev) > 0) {
+        this.backpackGear = [...this.backpackGear, this.normalizeGearItem(prev)];
+      }
+      this.armor = normalized;
+      this.maxHp = normalized.maxHp || 100;
       this.hp = this.maxHp;
     }
+
     if (playAudio) {
       sound.playPickup();
     }
     this.showToast(
       returnedGemName
-        ? `Equipped ${item.name} (${returnedGemName} returned to chest)!`
-        : `Equipped ${item.name}!`,
+        ? `Equipped ${normalized.name} (${returnedGemName} returned to chest)!`
+        : `Equipped ${normalized.name}!`,
     );
     this.saveToStorage();
     this.hudDirty = true;
     this.pushHud(true);
+  }
+
+  public storeForgedInBackpack(item: ForgedGearItem): boolean {
+    const normalized = this.normalizeGearItem({ ...item, isStarter: false, infusedGem: undefined });
+    this.backpackGear = [...this.backpackGear, normalized];
+    sound.playPickup();
+    this.showToast(`Stored ${normalized.name} in Backpack`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public equipBackpackGear(index: number): boolean {
+    if (this.zone !== 'surface') {
+      this.showToast('Return to Garden Smithy to swap gear!');
+      return false;
+    }
+    if (index < 0 || index >= this.backpackGear.length) return false;
+    const chosen = this.backpackGear[index];
+    if (getGearDurability(chosen) <= 0) {
+      this.backpackGear = this.backpackGear.filter((_, i) => i !== index);
+      this.saveToStorage();
+      this.hudDirty = true;
+      this.pushHud(true);
+      return false;
+    }
+    this.backpackGear = this.backpackGear.filter((_, i) => i !== index);
+    this.equipForgedItem(chosen, true);
+    return true;
+  }
+
+  public sellOre(oreId: OreId, amount = 1): boolean {
+    if (this.zone !== 'surface') {
+      this.showToast('Return to Garden Smithy to sell ores!');
+      return false;
+    }
+    const res = sellOreFromStash(this.stash, this.gold, oreId, amount);
+    if (!res) return false;
+    this.stash = res.nextStash;
+    this.gold = res.nextGold;
+    sound.playPickup();
+    this.showToast(`Sold ${res.soldCount}x ${ORES[oreId].shortName} (+${res.earned}G)`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public sellBackpackGear(index: number): boolean {
+    if (this.zone !== 'surface') {
+      this.showToast('Return to Garden Smithy to sell gear!');
+      return false;
+    }
+    const res = sellGearFromBackpack(this.backpackGear, this.gold, index);
+    if (!res) return false;
+    this.backpackGear = res.nextBackpack;
+    this.gold = res.nextGold;
+    sound.playPickup();
+    this.showToast(`Sold ${res.soldItem.name} (+${res.earned}G)`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public upgradeForgeStation(station: 'anvil' | 'hammer' | 'bellows'): boolean {
+    if (this.zone !== 'surface') {
+      this.showToast('Return to Garden Smithy to upgrade stations!');
+      return false;
+    }
+    const res = upgradeStation(this.gold, this.upgrades, station);
+    if (!res) {
+      sound.playMineHit(false);
+      this.showToast('Not enough Gold or already max level!');
+      return false;
+    }
+    this.gold = res.nextGold;
+    this.upgrades = res.nextUpgrades;
+    sound.playForgeHammer();
+    const label =
+      station === 'anvil'
+        ? `Anvil Lv.${res.newLevel} (${getMaxForgeSlots(res.newLevel)} Forge Slots!)`
+        : station === 'hammer'
+          ? `Hammer Lv.${res.newLevel} (Wider Timing Bar!)`
+          : `Bellows Lv.${res.newLevel} (Steadier Heat Bar!)`;
+    const burstPos = station === 'bellows' ? FURNACE_TILE : ANVIL_TILE;
+    this.spawnBurst(
+      burstPos.x * TILE_SIZE + 16,
+      burstPos.y * TILE_SIZE + 12,
+      18,
+      '#fbbf24',
+      '#fef08a',
+    );
+    this.addTrauma(0.22);
+    this.showToast(`Upgraded ${label}`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
   }
 
   public upgradeBagGem(gemId: string): boolean {
@@ -1130,6 +1322,9 @@ export class GameEngine {
     this.satchelEssences = 0;
     this.gems = [];
     this.satchelGems = [];
+    this.gold = 0;
+    this.backpackGear = [];
+    this.upgrades = DEFAULT_FORGE_UPGRADES();
     this.defeatedBossDepths = [];
     this.weapon = { ...STARTER_WEAPON };
     this.pickaxe = { ...STARTER_PICKAXE };
@@ -1181,6 +1376,7 @@ export class GameEngine {
     this.forgeOpen = false;
     this.furnaceOpen = false;
     this.gemModalOpen = false;
+    this.backpackOpen = false;
     this.depth = clampedDepth;
     if (clampedDepth > this.stats.maxDepthReached) {
       this.stats.maxDepthReached = clampedDepth;
@@ -1251,7 +1447,13 @@ export class GameEngine {
   }
 
   private getCurrentPrompt(): InteractionPrompt | null {
-    if (this.phase !== 'playing' || this.forgeOpen || this.furnaceOpen || this.gemModalOpen) {
+    if (
+      this.phase !== 'playing' ||
+      this.forgeOpen ||
+      this.furnaceOpen ||
+      this.gemModalOpen ||
+      this.backpackOpen
+    ) {
       return null;
     }
 
@@ -1321,6 +1523,14 @@ export class GameEngine {
       const downX = this.caveGrid.ladderDownX * TILE_SIZE + 16;
       const downY = this.caveGrid.ladderDownY * TILE_SIZE + 16;
       if (this.depth < MAX_CAVE_DEPTH && Math.hypot(this.px - downX, this.py - downY) < 48) {
+        const living = countLivingEnemies(this.enemies);
+        if (living > 0) {
+          return {
+            id: 'descend',
+            label: `Stairs Sealed (${living} Monster${living === 1 ? '' : 's'} Left)`,
+            keyHint: '!',
+          };
+        }
         return {
           id: 'descend',
           label: `Descend to Depth ${this.depth + 1}`,
@@ -1406,6 +1616,14 @@ export class GameEngine {
       const downX = this.caveGrid.ladderDownX * TILE_SIZE + 16;
       const downY = this.caveGrid.ladderDownY * TILE_SIZE + 16;
       if (this.depth < MAX_CAVE_DEPTH && Math.hypot(this.px - downX, this.py - downY) < 48) {
+        if (!canDescendCaveFloor(this.depth, this.enemies)) {
+          const living = countLivingEnemies(this.enemies);
+          sound.playMineHit(false);
+          this.showToast(
+            `Clear all ${living} monster${living === 1 ? '' : 's'} on this floor first!`,
+          );
+          return;
+        }
         this.enterCave(this.depth + 1);
       }
     }
@@ -1464,6 +1682,7 @@ export class GameEngine {
       this.forgeOpen ||
       this.furnaceOpen ||
       this.gemModalOpen ||
+      this.backpackOpen ||
       this.settingsOpen
     ) {
       return;
@@ -1622,6 +1841,9 @@ export class GameEngine {
     const reach = isPick ? 48 : (this.weapon.range || 52);
     const arcHalf = isPick ? 1.05 : 1.25;
 
+    let hitRockWithPick = false;
+    let hitEnemyWithWeapon = false;
+
     // 1. Check Ore Veins
     for (let i = this.ores.length - 1; i >= 0; i--) {
       const ore = this.ores[i];
@@ -1647,6 +1869,7 @@ export class GameEngine {
           this.spawnFloatingText(ore.x, ore.y - 14, '0', '#94a3b8');
         }
       } else {
+        hitRockWithPick = true;
         const hit = computeMiningHit(this.pickaxe, ore.tierRequired);
         ore.hp -= hit.damage;
         ore.hitFlashTimer = 0.07;
@@ -1696,6 +1919,7 @@ export class GameEngine {
         continue;
       }
 
+      hitEnemyWithWeapon = true;
       const hit = computeWeaponHit(
         this.weapon,
         enemy.hp,
@@ -1870,6 +2094,61 @@ export class GameEngine {
         this.dropMonsterLoot(enemy);
         this.hudDirty = true;
       }
+    }
+
+    // Consume durability for active swings that landed a hit
+    if (hitRockWithPick) {
+      const brokenName = this.pickaxe.name;
+      const dur = consumeGearDurability(this.pickaxe, 1);
+      if (dur.broke) {
+        sound.playPlayerHurt();
+        this.addTrauma(0.28);
+        this.spawnBurst(this.px, this.py, 14, '#cbd5e1', '#f87171');
+        this.pickaxe = { ...STARTER_PICKAXE };
+        this.showToast(`${brokenName} broke! Switched to Worn Pickaxe.`);
+      } else {
+        this.pickaxe = dur.nextItem!;
+        if (dur.remaining === 5) {
+          this.showToast(`${this.pickaxe.name} durability low (5 left)!`);
+        }
+      }
+      this.saveToStorage();
+      this.hudDirty = true;
+    }
+
+    if (hitEnemyWithWeapon) {
+      const brokenName = this.weapon.name;
+      const rescuedGem = this.weapon.infusedGem;
+      const dur = consumeGearDurability(this.weapon, 1);
+      if (dur.broke) {
+        sound.playPlayerHurt();
+        this.addTrauma(0.28);
+        this.spawnBurst(this.px, this.py, 14, '#cbd5e1', '#f87171');
+        if (rescuedGem) {
+          this.gems = [
+            ...this.gems,
+            {
+              id: `gem_break_${Date.now()}_${this.nextEntityId++}`,
+              type: rescuedGem.type,
+              level: rescuedGem.level,
+              ...(rescuedGem.evolved ? { evolved: true } : {}),
+            },
+          ];
+          this.showToast(
+            `${brokenName} broke (${getGemDisplayName(rescuedGem)} returned to chest)!`,
+          );
+        } else {
+          this.showToast(`${brokenName} broke! Switched to Iron Practice Blade.`);
+        }
+        this.weapon = { ...STARTER_WEAPON };
+      } else {
+        this.weapon = dur.nextItem!;
+        if (dur.remaining === 5) {
+          this.showToast(`${this.weapon.name} durability low (5 left)!`);
+        }
+      }
+      this.saveToStorage();
+      this.hudDirty = true;
     }
   }
 
@@ -2467,6 +2746,21 @@ export class GameEngine {
     this.hitstopTimer = 0.04;
     this.spawnFloatingText(this.px, this.py - 18, `-${amount}`, '#f87171');
     this.spawnBurst(this.px, this.py, 10, '#ef4444', '#fca5a5');
+
+    const prevArmorName = this.armor.name;
+    const armorDur = consumeGearDurability(this.armor, 1);
+    if (armorDur.broke) {
+      this.armor = { ...STARTER_ARMOR };
+      this.maxHp = this.armor.maxHp || 100;
+      this.hp = Math.min(this.hp, this.maxHp);
+      this.showToast(`${prevArmorName} broke! Wearing Apprentice Tunic.`);
+    } else {
+      this.armor = armorDur.nextItem!;
+      if (armorDur.remaining === 5) {
+        this.showToast(`${this.armor.name} durability low (5 left)!`);
+      }
+    }
+    this.saveToStorage();
     this.hudDirty = true;
 
     if (this.hp <= 0) {
@@ -2983,6 +3277,41 @@ export class GameEngine {
     }
     ctx.drawImage(this.mapCacheCanvas, 0, 0);
 
+    // Visual floor-clear seal over descent stairs while monsters remain alive
+    if (this.depth < MAX_CAVE_DEPTH) {
+      const sx = this.caveGrid.ladderDownX * TILE_SIZE;
+      const sy = this.caveGrid.ladderDownY * TILE_SIZE;
+      const livingCount = countLivingEnemies(this.enemies);
+      if (livingCount > 0) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(127, 29, 29, 0.55)';
+        ctx.fillRect(sx + 2, sy + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+        ctx.fillStyle = '#7f1d1d';
+        ctx.fillRect(sx + 3, sy + 8, TILE_SIZE - 6, 4);
+        ctx.fillRect(sx + 3, sy + 20, TILE_SIZE - 6, 4);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(sx + 4, sy + 9, TILE_SIZE - 8, 2);
+        ctx.fillRect(sx + 4, sy + 21, TILE_SIZE - 8, 2);
+        // Iron lock center
+        ctx.fillStyle = '#18181b';
+        ctx.fillRect(sx + 11, sy + 11, 10, 10);
+        ctx.fillStyle = '#fca5a5';
+        ctx.fillRect(sx + 13, sy + 14, 6, 5);
+        ctx.font = 'bold 6px Silkscreen, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fecaca';
+        ctx.fillText(`SEALED (${livingCount})`, sx + 16, sy - 3);
+        ctx.restore();
+      } else {
+        const glow = 0.25 + Math.sin(this.elapsed * 5) * 0.12;
+        ctx.save();
+        ctx.strokeStyle = `rgba(74, 222, 128, ${glow.toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(sx + 1, sy + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+        ctx.restore();
+      }
+    }
+
     // Uniform Mystery Ore Rocks (look identical until broken open)
     for (const ore of this.ores) {
       const shakeX = ore.shakeTimer > 0 ? (Math.random() - 0.5) * 4 : 0;
@@ -3310,14 +3639,63 @@ export class GameEngine {
     ctx.fillStyle = '#78350f';
     ctx.fillRect(6, -1.5, 14, 3);
     if (isPick) {
-      // Pickaxe curved pixel head
-      ctx.fillStyle = '#18181b';
-      ctx.fillRect(16, -9, 5, 18);
-      ctx.fillStyle = tierDef.color;
-      ctx.fillRect(17, -8, 3, 16);
+      // Curved crescent double-pointed pickaxe head with metallic bevel & glint
+      // Haft collar ring
+      ctx.fillStyle = '#27272a';
+      ctx.fillRect(15, -3.2, 4, 6.4);
       ctx.fillStyle = tierDef.accentColor;
-      ctx.fillRect(18, -8, 2, 4);
-      ctx.fillRect(18, 4, 2, 4);
+      ctx.fillRect(15.6, -2.2, 2.8, 4.4);
+
+      // Dark outline for curved arched pick head
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.moveTo(19, -3.8);
+      ctx.quadraticCurveTo(22.5, -9, 13.8, -14.8);
+      ctx.quadraticCurveTo(17.2, -9.2, 16, -2.5);
+      ctx.lineTo(16, 2.5);
+      ctx.quadraticCurveTo(17.2, 9.2, 13.8, 14.8);
+      ctx.quadraticCurveTo(22.5, 9, 19, 3.8);
+      ctx.closePath();
+      ctx.fill();
+
+      // Main metallic curved blade body
+      ctx.fillStyle = tierDef.color;
+      ctx.beginPath();
+      ctx.moveTo(18.5, -3);
+      ctx.quadraticCurveTo(21.4, -7.8, 14.6, -13.2);
+      ctx.quadraticCurveTo(17.4, -8.2, 16.4, -2);
+      ctx.lineTo(16.4, 2);
+      ctx.quadraticCurveTo(17.4, 8.2, 14.6, 13.2);
+      ctx.quadraticCurveTo(21.4, 7.8, 18.5, 3);
+      ctx.closePath();
+      ctx.fill();
+
+      // Bright outer curved edge bevel toward points
+      ctx.fillStyle = tierDef.accentColor;
+      ctx.beginPath();
+      ctx.moveTo(18.2, -2.8);
+      ctx.quadraticCurveTo(20.9, -7.2, 14.9, -12.6);
+      ctx.quadraticCurveTo(19.2, -7.2, 17.5, -2);
+      ctx.lineTo(17.5, 2);
+      ctx.quadraticCurveTo(19.2, 7.2, 14.9, 12.6);
+      ctx.quadraticCurveTo(20.9, 7.2, 18.2, 2.8);
+      ctx.closePath();
+      ctx.fill();
+
+      // Metallic glint traveling along the curve & sparkle on the upper point
+      const glintCycle = (this.elapsed * 2.2) % 2.4;
+      ctx.fillStyle = '#ffffff';
+      ctx.globalAlpha = glintCycle < 1 ? 0.88 : 0.62;
+      const glintY = glintCycle < 1 ? -11 + glintCycle * 22 : -9.8;
+      const glintX = 18.6 - Math.abs(glintY) * 0.16;
+      ctx.fillRect(glintX, glintY, 1.8, 1.8);
+      // Point highlight + animated star sparkle
+      ctx.fillRect(14.8, -12.2, 1.8, 1.6);
+      if (glintCycle < 0.75) {
+        ctx.fillRect(15.2, -14.2, 1.1, 4.4);
+        ctx.fillRect(13.6, -12.6, 4.4, 1.1);
+      }
+      ctx.globalAlpha = 1;
     } else {
       // Pointed Sword with metallic bevel & glint
       ctx.fillStyle = '#52525b';
@@ -3449,6 +3827,7 @@ export class GameEngine {
 
   private syncBodyState(): void {
     document.body.dataset.state = this.phase;
+    document.body.dataset.backpackOpen = String(this.backpackOpen);
   }
 
   private pushHud(force: boolean): void {
@@ -3479,14 +3858,19 @@ export class GameEngine {
       satchelEssences: this.satchelEssences,
       gems: [...this.gems],
       satchelGems: [...this.satchelGems],
+      gold: this.gold,
+      backpackGear: [...this.backpackGear],
+      upgrades: { ...this.upgrades },
       forgeOpen: this.forgeOpen,
       furnaceOpen: this.furnaceOpen,
       gemModalOpen: this.gemModalOpen,
+      backpackOpen: this.backpackOpen,
       settingsOpen: this.settingsOpen,
       settings: { ...this.settings },
       muted: sound.muted,
       prompt: this.getCurrentPrompt(),
       toastText: this.toastText,
+      livingEnemiesCount: this.zone === 'cave' ? countLivingEnemies(this.enemies) : 0,
       activeBoss: livingBoss
         ? {
             name: livingBoss.name,
@@ -3534,6 +3918,9 @@ export class GameEngine {
         alloys: this.alloys,
         essences: this.essences,
         gems: this.gems,
+        gold: this.gold,
+        backpackGear: this.backpackGear,
+        upgrades: this.upgrades,
         defeatedBossDepths: this.defeatedBossDepths,
         weapon: this.weapon,
         pickaxe: this.pickaxe,
@@ -3569,6 +3956,25 @@ export class GameEngine {
       if (typeof parsed.essences === 'number' && Number.isFinite(parsed.essences)) {
         this.essences = Math.max(0, Math.floor(parsed.essences));
       }
+      if (typeof parsed.gold === 'number' && Number.isFinite(parsed.gold)) {
+        this.gold = Math.max(0, Math.floor(parsed.gold));
+      }
+      if (Array.isArray(parsed.backpackGear)) {
+        this.backpackGear = parsed.backpackGear
+          .filter(
+            (g): g is ForgedGearItem =>
+              Boolean(g && typeof g.name === 'string' && typeof g.category === 'string'),
+          )
+          .map((g) => this.normalizeGearItem(g))
+          .filter((g) => getGearDurability(g) > 0);
+      }
+      if (parsed.upgrades) {
+        this.upgrades = {
+          anvilLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.anvilLevel ?? 1))),
+          hammerLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.hammerLevel ?? 1))),
+          bellowsLevel: Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(parsed.upgrades.bellowsLevel ?? 1))),
+        };
+      }
       if (Array.isArray(parsed.defeatedBossDepths)) {
         this.defeatedBossDepths = parsed.defeatedBossDepths.filter(
           (d): d is number => typeof d === 'number' && Number.isFinite(d) && d >= 1,
@@ -3597,13 +4003,13 @@ export class GameEngine {
           });
       }
       if (parsed.weapon && typeof parsed.weapon.damage === 'number') {
-        this.weapon = parsed.weapon;
+        this.weapon = this.normalizeGearItem(parsed.weapon);
       }
       if (parsed.pickaxe && typeof parsed.pickaxe.minePower === 'number') {
-        this.pickaxe = parsed.pickaxe;
+        this.pickaxe = this.normalizeGearItem(parsed.pickaxe);
       }
       if (parsed.armor && typeof parsed.armor.maxHp === 'number') {
-        this.armor = parsed.armor;
+        this.armor = this.normalizeGearItem(parsed.armor);
       }
       if (typeof parsed.entryDepth === 'number') {
         this.entryDepth = Math.max(1, Math.min(MAX_CAVE_DEPTH, parsed.entryDepth));

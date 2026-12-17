@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Flame, Lock, Sparkles, X } from 'lucide-react';
+import { Coins, Flame, Lock, Sparkles, X } from 'lucide-react';
 import { FORGEABLE_ORE_ORDER, ORES, RARITY_META, RARITY_ORDER } from '../game/data';
 import { sound } from '../game/audio';
 import {
@@ -17,6 +17,12 @@ import {
   computeSludgeSalvage,
   evaluateForgeHeat,
   evaluateForgeStrike,
+  getBellowsForgiveness,
+  getGearDurability,
+  getGearMaxDurability,
+  getGearSellValue,
+  getHammerForgiveness,
+  getMaxForgeSlots,
   getPickaxeOreDropRateBonus,
   getQualityLabel,
   getStrikeFxConfig,
@@ -44,8 +50,10 @@ interface ForgeModalProps {
   onCompleteForge: (item: ForgedGearItem) => void;
   onOverheatForge: (salvagedAlloys: ForgedAlloy[]) => void;
   onEquipItem: (item: ForgedGearItem) => void;
+  onStoreInBackpack?: (item: ForgedGearItem) => void;
   onSwitchToFurnace: () => void;
   onSwitchToGems?: () => void;
+  onOpenUpgrades?: () => void;
   onClose: () => void;
 }
 
@@ -67,8 +75,10 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   onCompleteForge,
   onOverheatForge,
   onEquipItem,
+  onStoreInBackpack,
   onSwitchToFurnace,
   onSwitchToGems,
+  onOpenUpgrades,
   onClose,
 }) => {
   const [stage, setStage] = useState<ForgeStage>('setup');
@@ -82,7 +92,15 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   const [strikes, setStrikes] = useState<ForgeStrikeResult[]>([]);
   const [forgedItem, setForgedItem] = useState<ForgedGearItem | null>(null);
   const [equippedResult, setEquippedResult] = useState(false);
+  const [storedResult, setStoredResult] = useState(false);
   const [slowMoActive, setSlowMoActive] = useState(false);
+
+  const anvilLevel = hud.upgrades.anvilLevel;
+  const hammerLevel = hud.upgrades.hammerLevel;
+  const bellowsLevel = hud.upgrades.bellowsLevel;
+  const maxSlots = getMaxForgeSlots(anvilLevel);
+  const hammerCfg = useMemo(() => getHammerForgiveness(hammerLevel), [hammerLevel]);
+  const bellowsCfg = useMemo(() => getBellowsForgiveness(bellowsLevel), [bellowsLevel]);
 
   // Oscillating timing needle state (-1 .. +1) & Heating vertical bar refs
   const [needlePos, setNeedlePos] = useState(0);
@@ -175,7 +193,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
 
   const handlePump = useCallback(() => {
     if (stage !== 'heating' || heatingFinishedRef.current) return;
-    const step = stepForgeHeat(heatLevelRef.current, 0, 1, autoWhiteHot);
+    const step = stepForgeHeat(heatLevelRef.current, 0, 1, autoWhiteHot, bellowsLevel);
     heatLevelRef.current = step.nextHeat;
     setHeatLevel(step.nextHeat);
     setPumpPulse((p) => p + 1);
@@ -184,7 +202,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     if (step.overheated) {
       triggerOverheatSludge();
     }
-  }, [stage, autoWhiteHot, triggerOverheatSludge]);
+  }, [stage, autoWhiteHot, bellowsLevel, triggerOverheatSludge]);
 
   // Simulate 5-second heating phase with vertical bar decay & timer
   useEffect(() => {
@@ -198,7 +216,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
       const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
 
-      const cooled = stepForgeHeat(heatLevelRef.current, dt, 0, autoWhiteHot);
+      const cooled = stepForgeHeat(heatLevelRef.current, dt, 0, autoWhiteHot, bellowsLevel);
       heatLevelRef.current = cooled.nextHeat;
       setHeatLevel(cooled.nextHeat);
 
@@ -208,7 +226,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
 
       if (nextTime <= 0) {
         heatingFinishedRef.current = true;
-        const result = evaluateForgeHeat(heatLevelRef.current, autoWhiteHot);
+        const result = evaluateForgeHeat(heatLevelRef.current, autoWhiteHot, bellowsLevel);
         heatResultRef.current = result;
         setHeatResult(result);
         sound.playForgeStrike(
@@ -226,7 +244,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [stage, autoWhiteHot]);
+  }, [stage, autoWhiteHot, bellowsLevel]);
 
   // Animate oscillating needle during active minigame strikes
   useEffect(() => {
@@ -251,9 +269,10 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
       const dt = realDt * timeScale;
 
       if (strikesRef.current.length < FORGE_STRIKE_COUNT) {
-        // Half-cycles per second (slightly slower for readable timing, gentle ramp per strike)
+        // Half-cycles per second scaled down smoothly as Hammer level rises
         const speed =
-          FORGE_NEEDLE_BASE_SPEED + strikesRef.current.length * FORGE_NEEDLE_STEP_SPEED;
+          (FORGE_NEEDLE_BASE_SPEED + strikesRef.current.length * FORGE_NEEDLE_STEP_SPEED) *
+          hammerCfg.speedScale;
         let next = needlePosRef.current + needleDirRef.current * speed * dt;
         if (next >= 1) {
           next = 2 - next;
@@ -270,13 +289,17 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [stage]);
+  }, [stage, hammerCfg.speedScale]);
 
   const handleStrike = useCallback(() => {
     if (stage !== 'minigame') return;
     if (strikesRef.current.length >= FORGE_STRIKE_COUNT) return;
 
-    const result = evaluateForgeStrike(needlePosRef.current, hud.settings.autoGodHit);
+    const result = evaluateForgeStrike(
+      needlePosRef.current,
+      hud.settings.autoGodHit,
+      hammerLevel,
+    );
     const fxCfg = getStrikeFxConfig(result.grade);
     sound.playForgeStrike(result.grade);
 
@@ -305,10 +328,11 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
         setSlowMoActive(false);
         setForgedItem(created);
         setEquippedResult(false);
+        setStoredResult(false);
         setStage('result');
       }, fxCfg.finishDelayMs);
     }
-  }, [stage, template, selectedIngredients, hud.settings.autoGodHit, onCompleteForge]);
+  }, [stage, template, selectedIngredients, hud.settings.autoGodHit, hammerLevel, onCompleteForge]);
 
   // Allow Space/Enter to pump or strike during active stages, and Esc to close safely
   useEffect(() => {
@@ -340,7 +364,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   }, [stage, handlePump, handleStrike, onClose]);
 
   const handleAddOre = (oreId: OreId) => {
-    if (selectedIngredients.length >= MAX_FORGE_ORES) return;
+    if (selectedIngredients.length >= maxSlots) return;
     const have = hud.stash[oreId] ?? 0;
     const used = selectedOreCounts[oreId] ?? 0;
     if (have - used <= 0) return;
@@ -348,7 +372,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   };
 
   const handleAddAlloy = (alloyId: string) => {
-    if (selectedIngredients.length >= MAX_FORGE_ORES) return;
+    if (selectedIngredients.length >= maxSlots) return;
     if (selectedAlloyIds.has(alloyId)) return;
     setSelectedIngredients((prev) => [...prev, { kind: 'alloy', alloyId }]);
   };
@@ -358,7 +382,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   };
 
   const handleStartForging = () => {
-    if (!canForgeWithCrucible(hud.stash, hud.alloys, selectedIngredients)) return;
+    if (!canForgeWithCrucible(hud.stash, hud.alloys, selectedIngredients, maxSlots)) return;
     forgingAlloysRef.current = [...hud.alloys];
     const started = onStartForge(selectedIngredients);
     if (!started) return;
@@ -377,6 +401,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     setSludgeAlloys([]);
     setForgedItem(null);
     setEquippedResult(false);
+    setStoredResult(false);
     setHeatLevel(initialHeat);
     setHeatTimeLeft(FORGE_HEAT_DURATION_SEC);
     setPumpPulse(0);
@@ -387,9 +412,15 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   };
 
   const handleEquip = () => {
-    if (!forgedItem || equippedResult) return;
+    if (!forgedItem || equippedResult || storedResult) return;
     onEquipItem(forgedItem);
     setEquippedResult(true);
+  };
+
+  const handleStore = () => {
+    if (!forgedItem || equippedResult || storedResult) return;
+    onStoreInBackpack?.(forgedItem);
+    setStoredResult(true);
   };
 
   const handleResetToSetup = () => {
@@ -404,6 +435,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
     setSludgeAlloys([]);
     setForgedItem(null);
     setEquippedResult(false);
+    setStoredResult(false);
     setStage('setup');
   };
 
@@ -432,7 +464,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
 
   const canStart =
     selectedIngredients.length >= 1 &&
-    canForgeWithCrucible(hud.stash, hud.alloys, selectedIngredients);
+    canForgeWithCrucible(hud.stash, hud.alloys, selectedIngredients, maxSlots);
   const needleLeftPct = ((needlePos + 1) / 2) * 100;
 
   return (
@@ -451,7 +483,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
             </h2>
             <p className="text-xs text-[#b9afa5] mt-0.5">
               {stage === 'setup' &&
-                'Load 1 to 5 ores or smelted alloys, pick a template, heat the metal, and hammer out gear.'}
+                `Load ${maxSlots === 1 ? '1 metal (upgrade Anvil in Backpack for up to 5 slots)' : `1 to ${maxSlots} metals`}, pick a template, heat the metal, and hammer out gear.`}
               {stage === 'heating' &&
                 'Pump the bellows for 5 seconds! Keep the heat line near the center (+40 max) without overheating.'}
               {stage === 'sludge' &&
@@ -459,7 +491,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               {stage === 'minigame' &&
                 'Strike 3 times as the spark crosses the center sweet spot to raise gear quality.'}
               {stage === 'result' &&
-                'Inspect your freshly quenched gear and equip it for your next descent.'}
+                'Inspect your freshly quenched gear and equip or store it in your Backpack.'}
             </p>
           </div>
           {stage !== 'minigame' && stage !== 'heating' && (
@@ -518,6 +550,18 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                         <span>
                           Gems{gemSystemUnlocked ? '' : ` · D${GEM_SYSTEM_UNLOCK_DEPTH}`}
                         </span>
+                      </button>
+                    )}
+                    {onOpenUpgrades && (
+                      <button
+                        type="button"
+                        data-testid="switch-to-upgrades-btn"
+                        title="Upgrade Anvil, Hammer & Bellows with Gold"
+                        onClick={onOpenUpgrades}
+                        className="hearth-slot px-3 py-1.5 flex items-center gap-1.5 text-xs text-[#fde047] hover:border-[#fbbf24] cursor-pointer"
+                      >
+                        <Coins className="w-3.5 h-3.5" />
+                        <span>Upgrades · {hud.gold}G</span>
                       </button>
                     )}
                   </>
@@ -592,7 +636,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               <div className="lg:col-span-7 hearth-slot p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-pixel text-[11px] uppercase tracking-wider text-[#f59e0b]">
-                    2. Load Up to 5 Metals
+                    2. Load Up to {maxSlots} Metal{maxSlots === 1 ? '' : 's'}
                   </span>
                   <span
                     data-testid="forge-coal-fuel-note"
@@ -611,7 +655,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         {hud.alloys.map((alloy) => {
                           const used = selectedAlloyIds.has(alloy.id);
-                          const disabled = used || selectedIngredients.length >= MAX_FORGE_ORES;
+                          const disabled = used || selectedIngredients.length >= maxSlots;
                           const meta = RARITY_META[alloy.rarity];
                           return (
                             <button
@@ -672,7 +716,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                           const used = selectedOreCounts[id] ?? 0;
                           const remaining = total - used;
                           const disabled =
-                            remaining <= 0 || selectedIngredients.length >= MAX_FORGE_ORES;
+                            remaining <= 0 || selectedIngredients.length >= maxSlots;
 
                           return (
                             <button
@@ -716,8 +760,11 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               <div className="lg:col-span-5 hearth-slot p-3.5 flex flex-col justify-between gap-3">
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-2.5">
-                    <span className="font-pixel text-[11px] uppercase tracking-wider text-[#f59e0b]">
-                      Crucible ({selectedIngredients.length}/{MAX_FORGE_ORES})
+                    <span
+                      data-testid="forge-crucible-header"
+                      className="font-pixel text-[11px] uppercase tracking-wider text-[#f59e0b]"
+                    >
+                      Crucible ({selectedIngredients.length}/{maxSlots}) · Anvil Lv.{anvilLevel}
                     </span>
                     {selectedIngredients.length > 0 && (
                       <button
@@ -730,14 +777,28 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                     )}
                   </div>
 
-                  {/* 5 Metal Slots */}
+                  {/* 5 Metal Slots (locked beyond current Anvil level) */}
                   <div className="grid grid-cols-5 gap-2" data-testid="forge-crucible">
                     {Array.from({ length: MAX_FORGE_ORES }).map((_, idx) => {
+                      if (idx >= maxSlots) {
+                        return (
+                          <div
+                            key={idx}
+                            data-testid={`crucible-slot-locked-${idx}`}
+                            title={`Upgrade Anvil to Lv.${idx + 1} in Backpack to unlock`}
+                            className="h-14 border border-dashed border-[#3a302c] bg-[#0f0c11] flex flex-col items-center justify-center gap-0.5 text-[9px] font-mono-num text-[#6c625b] opacity-70"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Lv.{idx + 1}</span>
+                          </div>
+                        );
+                      }
                       const ing = selectedIngredients[idx];
                       if (!ing) {
                         return (
                           <div
                             key={idx}
+                            data-testid={`crucible-slot-open-${idx}`}
                             className="h-14 border border-dashed border-[#4d3f39] bg-[#141016] flex items-center justify-center text-[10px] font-mono-num text-[#6c625b]"
                           >
                             {idx + 1}
@@ -855,7 +916,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
 
         {/* STAGE 2A: BELLOWS HEAT-UP (5 SECONDS) */}
         {stage === 'heating' && (() => {
-          const liveHeatEval = evaluateForgeHeat(heatLevel, autoWhiteHot);
+          const liveHeatEval = evaluateForgeHeat(heatLevel, autoWhiteHot, bellowsLevel);
           const heatPct = Math.max(0, Math.min(100, heatLevel * 100));
           const workpieceCol =
             selectedIngredients[0]?.kind === 'alloy'
@@ -877,6 +938,9 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="px-2 py-0.5 bg-[#451a03] border border-[#f59e0b] font-pixel text-[10px] text-[#fde68a]">
                     STEP 1/2 · HEAT METAL
+                  </span>
+                  <span className="px-2 py-0.5 border border-[#fb923c]/60 bg-[#241612] font-mono-num text-[10px] text-[#fdba74]">
+                    Bellows Lv.{bellowsLevel}
                   </span>
                   {autoWhiteHot && (
                     <span
@@ -981,30 +1045,51 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                     aria-valuemax={100}
                     aria-valuenow={Math.round(heatPct)}
                     data-testid="forge-heat-bar"
-                    className="relative w-16 h-60 border-2 border-[#f5efe6] bg-[#140e12] overflow-hidden select-none shrink-0"
+                    className="relative w-16 h-60 border-2 border-[#f5efe6] bg-[#1e293b] overflow-hidden select-none shrink-0"
                   >
-                    {/* Top 8%: Overheat Meltdown Danger Cap (92..100%) */}
-                    <div className="absolute inset-x-0 top-0 h-[8%] bg-[#991b1b] border-b border-[#ef4444]" />
-                    {/* 80..92%: Scorching +4 */}
-                    <div className="absolute inset-x-0 top-[8%] h-[12%] bg-[#334155]" />
-                    {/* 68..80%: Hot +10 */}
-                    <div className="absolute inset-x-0 top-[20%] h-[12%] bg-[#0369a1]" />
-                    {/* 60..68%: Glowing +20 */}
-                    <div className="absolute inset-x-0 top-[32%] h-[8%] bg-[#15803d]" />
-                    {/* 54..60%: Blazing +30 */}
-                    <div className="absolute inset-x-0 top-[40%] h-[6%] bg-[#d97706]" />
-                    {/* 46..54%: White-Hot Core +40 MAX */}
-                    <div className="absolute inset-x-0 top-[46%] h-[8%] bg-[#fef08a]" />
-                    {/* 40..46%: Blazing +30 */}
-                    <div className="absolute inset-x-0 top-[54%] h-[6%] bg-[#d97706]" />
-                    {/* 32..40%: Glowing +20 */}
-                    <div className="absolute inset-x-0 top-[60%] h-[8%] bg-[#15803d]" />
-                    {/* 20..32%: Warm +10 */}
-                    <div className="absolute inset-x-0 top-[68%] h-[12%] bg-[#0369a1]" />
-                    {/* 8..20%: Lukewarm +4 */}
-                    <div className="absolute inset-x-0 top-[80%] h-[12%] bg-[#334155]" />
-                    {/* Bottom 8%: Cold +0 */}
-                    <div className="absolute inset-x-0 bottom-0 h-[8%] bg-[#1e293b]" />
+                    {/* Centered heat bands dynamically matching Bellows Lv.1..5 thresholds */}
+                    {/* Tepid +4 */}
+                    <div
+                      className="absolute inset-x-0 bg-[#334155]"
+                      style={{
+                        bottom: `${(0.5 - bellowsCfg.tepidDist) * 100}%`,
+                        height: `${bellowsCfg.tepidDist * 200}%`,
+                      }}
+                    />
+                    {/* Warm +10 */}
+                    <div
+                      className="absolute inset-x-0 bg-[#0369a1]"
+                      style={{
+                        bottom: `${(0.5 - bellowsCfg.warmDist) * 100}%`,
+                        height: `${bellowsCfg.warmDist * 200}%`,
+                      }}
+                    />
+                    {/* Glowing +20 */}
+                    <div
+                      className="absolute inset-x-0 bg-[#15803d]"
+                      style={{
+                        bottom: `${(0.5 - bellowsCfg.glowingDist) * 100}%`,
+                        height: `${bellowsCfg.glowingDist * 200}%`,
+                      }}
+                    />
+                    {/* Blazing +30 */}
+                    <div
+                      className="absolute inset-x-0 bg-[#d97706]"
+                      style={{
+                        bottom: `${(0.5 - bellowsCfg.idealDist) * 100}%`,
+                        height: `${bellowsCfg.idealDist * 200}%`,
+                      }}
+                    />
+                    {/* White-Hot Core +40 MAX */}
+                    <div
+                      className="absolute inset-x-0 bg-[#fef08a]"
+                      style={{
+                        bottom: `${(0.5 - bellowsCfg.whiteHotDist) * 100}%`,
+                        height: `${bellowsCfg.whiteHotDist * 200}%`,
+                      }}
+                    />
+                    {/* Top 7%: Overheat Meltdown Danger Cap */}
+                    <div className="absolute inset-x-0 top-0 h-[7%] bg-[#991b1b] border-b border-[#ef4444]" />
 
                     {/* Exact 50% center sweet-spot hairline */}
                     <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] bg-[#140e12]/80 pointer-events-none" />
@@ -1153,6 +1238,9 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               </div>
 
               <div className="flex items-center gap-5">
+                <div className="px-2.5 py-1 border border-[#38bdf8]/60 bg-[#0f172a] text-[10px] font-mono-num text-[#bae6fd]">
+                  Hammer Lv.{hammerLevel}
+                </div>
                 {hud.settings.autoGodHit && (
                   <div
                     data-testid="smack-active-badge"
@@ -1285,26 +1373,49 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                     handleStrike();
                   }
                 }}
-                className="relative h-14 w-full border-2 border-[#f5efe6] bg-[#140e12] overflow-hidden cursor-pointer select-none"
+                className="relative h-14 w-full border-2 border-[#f5efe6] bg-[#7f1d1d] overflow-hidden cursor-pointer select-none"
               >
-                {/* Background Zones matching evaluateForgeStrike thresholds exactly */}
-                {/* Bad: 0..16% and 84..100% */}
-                <div className="absolute inset-y-0 left-0 w-[16%] bg-[#7f1d1d]" />
-                <div className="absolute inset-y-0 right-0 w-[16%] bg-[#7f1d1d]" />
-                {/* Ok: 16..28% and 72..84% */}
-                <div className="absolute inset-y-0 left-[16%] w-[12%] bg-[#334155]" />
-                <div className="absolute inset-y-0 right-[16%] w-[12%] bg-[#334155]" />
-                {/* Good: 28..37.5% and 62.5..72% */}
-                <div className="absolute inset-y-0 left-[28%] w-[9.5%] bg-[#0369a1]" />
-                <div className="absolute inset-y-0 right-[28%] w-[9.5%] bg-[#0369a1]" />
-                {/* Great: 37.5..44% and 56..62.5% */}
-                <div className="absolute inset-y-0 left-[37.5%] w-[6.5%] bg-[#15803d]" />
-                <div className="absolute inset-y-0 right-[37.5%] w-[6.5%] bg-[#15803d]" />
-                {/* Perfect: 44..48% and 52..56% */}
-                <div className="absolute inset-y-0 left-[44%] w-[4%] bg-[#d97706]" />
-                <div className="absolute inset-y-0 right-[44%] w-[4%] bg-[#d97706]" />
-                {/* God Hit: 48..52% */}
-                <div className="absolute inset-y-0 left-[48%] w-[4%] bg-[#fef08a]" />
+                {/* Background Zones dynamically matching Hammer Lv.1..5 evaluateForgeStrike thresholds */}
+                {/* Ok: 0 pts */}
+                <div
+                  className="absolute inset-y-0 bg-[#334155]"
+                  style={{
+                    left: `${(1 - hammerCfg.okAbs) * 50}%`,
+                    width: `${hammerCfg.okAbs * 100}%`,
+                  }}
+                />
+                {/* Good: +1 */}
+                <div
+                  className="absolute inset-y-0 bg-[#0369a1]"
+                  style={{
+                    left: `${(1 - hammerCfg.goodAbs) * 50}%`,
+                    width: `${hammerCfg.goodAbs * 100}%`,
+                  }}
+                />
+                {/* Great: +3 */}
+                <div
+                  className="absolute inset-y-0 bg-[#15803d]"
+                  style={{
+                    left: `${(1 - hammerCfg.greatAbs) * 50}%`,
+                    width: `${hammerCfg.greatAbs * 100}%`,
+                  }}
+                />
+                {/* Perfect: +5 */}
+                <div
+                  className="absolute inset-y-0 bg-[#d97706]"
+                  style={{
+                    left: `${(1 - hammerCfg.perfectAbs) * 50}%`,
+                    width: `${hammerCfg.perfectAbs * 100}%`,
+                  }}
+                />
+                {/* God Hit: +10 */}
+                <div
+                  className="absolute inset-y-0 bg-[#fef08a]"
+                  style={{
+                    left: `${(1 - hammerCfg.godAbs) * 50}%`,
+                    width: `${hammerCfg.godAbs * 100}%`,
+                  }}
+                />
 
                 {/* Center Hairline */}
                 <div className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-[2px] bg-[#ffffff]/80 pointer-events-none" />
@@ -1390,6 +1501,13 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                   >
                     {formatStatLine(forgedItem)}
                   </div>
+                  <div
+                    data-testid="forged-item-durability"
+                    className="text-xs font-mono-num text-[#d6cec4] mt-0.5"
+                  >
+                    Durability: {getGearDurability(forgedItem)}/{getGearMaxDurability(forgedItem)} · Value:{' '}
+                    <span className="text-[#fde047]">{getGearSellValue(forgedItem)}G</span>
+                  </div>
                 </div>
               </div>
 
@@ -1441,15 +1559,34 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
               >
                 Forge Another
               </button>
+              {onStoreInBackpack && (
+                <button
+                  type="button"
+                  data-testid="store-backpack-btn"
+                  disabled={equippedResult || storedResult}
+                  onClick={handleStore}
+                  className={`px-4 py-2.5 font-pixel text-xs border-2 transition-colors ${
+                    storedResult
+                      ? 'bg-[#1e293b] text-[#93c5fd] border-[#38bdf8] cursor-default'
+                      : equippedResult
+                        ? 'bg-[#1a151c] text-[#6c625b] border-[#3a302c] cursor-not-allowed'
+                        : 'bg-[#251d28] hover:bg-[#312434] text-[#fde68a] border-[#a855f7]/70 cursor-pointer'
+                  }`}
+                >
+                  {storedResult ? 'Stored!' : 'Store in Backpack'}
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="equip-forged-btn"
-                disabled={equippedResult}
+                disabled={equippedResult || storedResult}
                 onClick={handleEquip}
                 className={`px-5 py-2.5 font-pixel text-xs font-bold border-2 transition-colors ${
                   equippedResult
                     ? 'bg-[#15803d] text-[#fef3c7] border-[#4ade80] cursor-default'
-                    : 'bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] border-[#fef3c7] cursor-pointer'
+                    : storedResult
+                      ? 'bg-[#1a151c] text-[#6c625b] border-[#3a302c] cursor-not-allowed'
+                      : 'bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] border-[#fef3c7] cursor-pointer'
                 }`}
               >
                 {equippedResult ? 'Equipped!' : 'Equip Forged Item'}

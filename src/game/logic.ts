@@ -24,6 +24,7 @@ import type {
   ForgeHeatResult,
   ForgeHitGrade,
   ForgeStrikeResult,
+  ForgeUpgrades,
   ForgedAlloy,
   ForgedGearItem,
   GameSettings,
@@ -58,6 +59,115 @@ export function getTotalOres(stash: OreInventory, satchel: OreInventory): OreInv
 }
 
 export const MAX_FORGE_ORES = 5;
+export const MAX_STATION_UPGRADE_LEVEL = 5;
+export const STATION_UPGRADE_COSTS: Record<number, number> = {
+  1: 25,
+  2: 65,
+  3: 140,
+  4: 280,
+};
+
+export function DEFAULT_FORGE_UPGRADES(): ForgeUpgrades {
+  return {
+    anvilLevel: 1,
+    hammerLevel: 1,
+    bellowsLevel: 1,
+  };
+}
+
+export function getMaxForgeSlots(anvilLevel: number): number {
+  return Math.max(1, Math.min(MAX_FORGE_ORES, Math.round(anvilLevel || 1)));
+}
+
+export function getStationUpgradeCost(currentLevel: number): number | null {
+  if (currentLevel >= MAX_STATION_UPGRADE_LEVEL) return null;
+  return STATION_UPGRADE_COSTS[Math.max(1, Math.round(currentLevel))] ?? null;
+}
+
+export function upgradeStation(
+  gold: number,
+  upgrades: ForgeUpgrades,
+  station: 'anvil' | 'hammer' | 'bellows',
+): {
+  nextGold: number;
+  nextUpgrades: ForgeUpgrades;
+  newLevel: number;
+  cost: number;
+} | null {
+  const key =
+    station === 'anvil'
+      ? 'anvilLevel'
+      : station === 'hammer'
+        ? 'hammerLevel'
+        : 'bellowsLevel';
+  const curLevel = upgrades[key];
+  const cost = getStationUpgradeCost(curLevel);
+  if (cost === null || gold < cost) return null;
+  const newLevel = Math.min(MAX_STATION_UPGRADE_LEVEL, curLevel + 1);
+  return {
+    nextGold: gold - cost,
+    nextUpgrades: {
+      ...upgrades,
+      [key]: newLevel,
+    },
+    newLevel,
+    cost,
+  };
+}
+
+export function getHammerForgiveness(hammerLevel: number): {
+  level: number;
+  zoneScale: number;
+  speedScale: number;
+  godAbs: number;
+  perfectAbs: number;
+  greatAbs: number;
+  goodAbs: number;
+  okAbs: number;
+} {
+  const level = Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(hammerLevel || 1)));
+  const zoneScale = 1 + (level - 1) * 0.225; // 1.0 -> 1.9
+  const speedScale = Number((1 - (level - 1) * 0.075).toFixed(3)); // 1.0 -> 0.70
+  return {
+    level,
+    zoneScale,
+    speedScale,
+    godAbs: Math.min(0.1, Number((0.04 * zoneScale).toFixed(4))),
+    perfectAbs: Math.min(0.24, Number((0.12 * zoneScale).toFixed(4))),
+    greatAbs: Math.min(0.46, Number((0.25 * zoneScale).toFixed(4))),
+    goodAbs: Math.min(0.72, Number((0.44 * zoneScale).toFixed(4))),
+    okAbs: Math.min(0.9, Number((0.68 * zoneScale).toFixed(4))),
+  };
+}
+
+export function getBellowsForgiveness(bellowsLevel: number): {
+  level: number;
+  zoneScale: number;
+  coolRateMult: number;
+  pumpBoost: number;
+  whiteHotDist: number;
+  idealDist: number;
+  glowingDist: number;
+  warmDist: number;
+  tepidDist: number;
+} {
+  const level = Math.max(1, Math.min(MAX_STATION_UPGRADE_LEVEL, Math.round(bellowsLevel || 1)));
+  const zoneScale = 1 + (level - 1) * 0.25; // 1.0 -> 2.0
+  const coolRateMult = Number((1 - (level - 1) * 0.115).toFixed(3)); // 1.0 -> 0.54
+  const pumpBoost = Number((FORGE_HEAT_PUMP_BOOST - (level - 1) * 0.011).toFixed(4)); // 0.135 -> 0.091
+  return {
+    level,
+    zoneScale,
+    coolRateMult,
+    pumpBoost,
+    whiteHotDist: Math.min(0.1, Number((0.04 * zoneScale).toFixed(4))),
+    idealDist: Math.min(0.2, Number((0.1 * zoneScale).toFixed(4))),
+    glowingDist: Math.min(0.3, Number((0.18 * zoneScale).toFixed(4))),
+    warmDist: Math.min(0.42, Number((0.3 * zoneScale).toFixed(4))),
+    tepidDist: Math.min(0.47, Number((0.42 * zoneScale).toFixed(4))),
+  };
+}
+
 export const FORGE_STRIKE_COUNT = 3;
 export const FORGE_MAX_QUALITY_POINTS = 70;
 export const FORGE_NEEDLE_BASE_SPEED = 1.85;
@@ -83,8 +193,10 @@ export const ALLOY_COAL_COST = 1;
 export function canForgeWithOres(
   inventory: OreInventory,
   selectedOres: OreId[],
+  maxSlots = MAX_FORGE_ORES,
 ): boolean {
-  if (selectedOres.length < 1 || selectedOres.length > MAX_FORGE_ORES) {
+  const cap = Math.max(1, Math.min(MAX_FORGE_ORES, Math.round(maxSlots)));
+  if (selectedOres.length < 1 || selectedOres.length > cap) {
     return false;
   }
   const counts: Partial<OreInventory> = {};
@@ -104,8 +216,9 @@ export function canForgeWithOres(
 export function deductSelectedOres(
   inventory: OreInventory,
   selectedOres: OreId[],
+  maxSlots = MAX_FORGE_ORES,
 ): OreInventory | null {
-  if (!canForgeWithOres(inventory, selectedOres)) {
+  if (!canForgeWithOres(inventory, selectedOres, maxSlots)) {
     return null;
   }
   const next = { ...inventory };
@@ -119,8 +232,10 @@ export function canForgeWithCrucible(
   inventory: OreInventory,
   alloys: ForgedAlloy[],
   ingredients: CrucibleIngredient[],
+  maxSlots = MAX_FORGE_ORES,
 ): boolean {
-  if (ingredients.length < 1 || ingredients.length > MAX_FORGE_ORES) {
+  const cap = Math.max(1, Math.min(MAX_FORGE_ORES, Math.round(maxSlots)));
+  if (ingredients.length < 1 || ingredients.length > cap) {
     return false;
   }
   const oreCounts: Partial<OreInventory> = {};
@@ -151,8 +266,9 @@ export function deductCrucibleIngredients(
   inventory: OreInventory,
   alloys: ForgedAlloy[],
   ingredients: CrucibleIngredient[],
+  maxSlots = MAX_FORGE_ORES,
 ): { nextStash: OreInventory; nextAlloys: ForgedAlloy[] } | null {
-  if (!canForgeWithCrucible(inventory, alloys, ingredients)) {
+  if (!canForgeWithCrucible(inventory, alloys, ingredients, maxSlots)) {
     return null;
   }
   const nextStash = { ...inventory };
@@ -263,16 +379,18 @@ export function stepForgeHeat(
   dt: number,
   pumpCount = 0,
   autoWhiteHot = false,
+  bellowsLevel = 1,
 ): { nextHeat: number; overheated: boolean } {
   if (autoWhiteHot) {
     return { nextHeat: 0.5, overheated: false };
   }
+  const cfg = getBellowsForgiveness(bellowsLevel);
   const safeCurrent = Math.max(0, Math.min(1, currentHeat));
-  const boosted = safeCurrent + Math.max(0, pumpCount) * FORGE_HEAT_PUMP_BOOST;
+  const boosted = safeCurrent + Math.max(0, pumpCount) * cfg.pumpBoost;
   if (boosted >= 1) {
     return { nextHeat: 1, overheated: true };
   }
-  const coolPerSec = FORGE_HEAT_COOL_RATE + boosted * 0.09;
+  const coolPerSec = (FORGE_HEAT_COOL_RATE + boosted * 0.09) * cfg.coolRateMult;
   const nextHeat = Math.max(0, boosted - coolPerSec * Math.max(0, dt));
   return { nextHeat, overheated: false };
 }
@@ -280,6 +398,7 @@ export function stepForgeHeat(
 export function evaluateForgeHeat(
   heatLevel: number,
   autoWhiteHot = false,
+  bellowsLevel = 1,
 ): ForgeHeatResult {
   if (autoWhiteHot) {
     return {
@@ -302,10 +421,11 @@ export function evaluateForgeHeat(
     };
   }
 
+  const cfg = getBellowsForgiveness(bellowsLevel);
   const clamped = Math.max(0, Math.min(0.9999, heatLevel));
   const dist = Math.abs(clamped - 0.5);
 
-  if (dist <= 0.04) {
+  if (dist <= cfg.whiteHotDist) {
     return {
       grade: 'white_hot',
       label: 'White-Hot!',
@@ -315,7 +435,7 @@ export function evaluateForgeHeat(
       overheated: false,
     };
   }
-  if (dist <= 0.1) {
+  if (dist <= cfg.idealDist) {
     return {
       grade: 'ideal',
       label: 'Blazing',
@@ -325,7 +445,7 @@ export function evaluateForgeHeat(
       overheated: false,
     };
   }
-  if (dist <= 0.18) {
+  if (dist <= cfg.glowingDist) {
     return {
       grade: 'glowing',
       label: 'Glowing',
@@ -335,7 +455,7 @@ export function evaluateForgeHeat(
       overheated: false,
     };
   }
-  if (dist <= 0.3) {
+  if (dist <= cfg.warmDist) {
     return {
       grade: 'warm',
       label: 'Warm',
@@ -345,7 +465,7 @@ export function evaluateForgeHeat(
       overheated: false,
     };
   }
-  if (dist <= 0.42) {
+  if (dist <= cfg.tepidDist) {
     return {
       grade: 'tepid',
       label: clamped < 0.5 ? 'Lukewarm' : 'Scorching',
@@ -457,6 +577,7 @@ export function computeSludgeSalvage(
 export function evaluateForgeStrike(
   position: number,
   autoGodHit = false,
+  hammerLevel = 1,
 ): ForgeStrikeResult {
   if (autoGodHit) {
     return {
@@ -468,10 +589,11 @@ export function evaluateForgeStrike(
     };
   }
 
+  const cfg = getHammerForgiveness(hammerLevel);
   const clamped = Math.max(-1, Math.min(1, position));
   const abs = Math.abs(clamped);
 
-  if (abs <= 0.04) {
+  if (abs <= cfg.godAbs) {
     return {
       grade: 'god',
       label: 'God Hit!',
@@ -480,7 +602,7 @@ export function evaluateForgeStrike(
       position: clamped,
     };
   }
-  if (abs <= 0.12) {
+  if (abs <= cfg.perfectAbs) {
     return {
       grade: 'perfect',
       label: 'Perfect',
@@ -489,7 +611,7 @@ export function evaluateForgeStrike(
       position: clamped,
     };
   }
-  if (abs <= 0.25) {
+  if (abs <= cfg.greatAbs) {
     return {
       grade: 'great',
       label: 'Great',
@@ -498,7 +620,7 @@ export function evaluateForgeStrike(
       position: clamped,
     };
   }
-  if (abs <= 0.44) {
+  if (abs <= cfg.goodAbs) {
     return {
       grade: 'good',
       label: 'Good',
@@ -507,7 +629,7 @@ export function evaluateForgeStrike(
       position: clamped,
     };
   }
-  if (abs <= 0.68) {
+  if (abs <= cfg.okAbs) {
     return {
       grade: 'ok',
       label: 'Ok',
@@ -858,7 +980,13 @@ export function computeForgedItem(
       ? Math.min(320, Math.round(150 + totalPower * 0.6 + Math.max(0, qualityPoints) * 0.5))
       : 0;
 
+  const maxDurability = Math.max(
+    40,
+    Math.round(45 + maxUnlockTier * 14 + slotUnits * 4 + Math.max(0, qualityPoints) * 0.65),
+  );
+
   return {
+    id: `gear_${Date.now()}_${Math.floor(Math.random() * 100000)}`,
     category,
     name,
     materialName: domLabel,
@@ -868,6 +996,9 @@ export function computeForgedItem(
     unlockTier: maxUnlockTier,
     color: domColor,
     accentColor: domHighlight,
+    durability: maxDurability,
+    maxDurability,
+    isStarter: false,
     damage,
     range,
     knockback,
@@ -877,6 +1008,137 @@ export function computeForgedItem(
     maxHp,
     lightRadius,
   };
+}
+
+export function getGearMaxDurability(item: ForgedGearItem): number {
+  return Math.max(1, Math.round(item.maxDurability ?? 60));
+}
+
+export function getGearDurability(item: ForgedGearItem): number {
+  const maxDur = getGearMaxDurability(item);
+  return Math.max(0, Math.min(maxDur, Math.round(item.durability ?? maxDur)));
+}
+
+export function getOreSellValue(oreId: OreId): number {
+  const def = ORES[oreId];
+  if (def.isFuel) return 3;
+  switch (def.rarity) {
+    case 'common':
+      return Math.max(4, Math.round(def.forgePower * 0.65));
+    case 'uncommon':
+      return Math.max(9, Math.round(def.forgePower * 0.8));
+    case 'rare':
+      return Math.max(18, Math.round(def.forgePower * 0.95));
+    case 'epic':
+      return Math.max(32, Math.round(def.forgePower * 1.15));
+    case 'legendary':
+      return Math.max(58, Math.round(def.forgePower * 1.55));
+    case 'mythical':
+      return Math.max(105, Math.round(def.forgePower * 2.5));
+    default:
+      return 3;
+  }
+}
+
+export function getGearBaseGoldValue(item: ForgedGearItem): number {
+  if (item.isStarter) return 0;
+  const statPower =
+    item.category === 'weapon'
+      ? item.damage * 0.95
+      : item.category === 'pickaxe'
+        ? item.minePower * 1.05
+        : item.maxHp * 0.28;
+  const tierFactor = 1 + Math.max(0, (item.unlockTier || 1) - 1) * 0.35;
+  const qualFactor = 1 + Math.max(0, item.qualityPoints || 0) * 0.008;
+  return Math.max(8, Math.round((8 + statPower * 0.65 + (item.oreCount || 1) * 4) * tierFactor * qualFactor));
+}
+
+export function getGearSellValue(item: ForgedGearItem): number {
+  if (item.isStarter) return 0;
+  const dur = getGearDurability(item);
+  const maxDur = getGearMaxDurability(item);
+  if (dur <= 0) return 0;
+  const baseVal = getGearBaseGoldValue(item);
+  return Math.max(1, Math.round(baseVal * (dur / maxDur)));
+}
+
+export function consumeGearDurability(
+  item: ForgedGearItem,
+  amount = 1,
+): { nextItem: ForgedGearItem | null; broke: boolean; remaining: number } {
+  const maxDur = getGearMaxDurability(item);
+  const curDur = getGearDurability(item);
+  const nextDur = Math.max(0, curDur - Math.max(0, amount));
+  if (nextDur <= 0) {
+    return { nextItem: null, broke: true, remaining: 0 };
+  }
+  return {
+    nextItem: {
+      ...item,
+      durability: nextDur,
+      maxDurability: maxDur,
+    },
+    broke: false,
+    remaining: nextDur,
+  };
+}
+
+export function sellOreFromStash(
+  stash: OreInventory,
+  gold: number,
+  oreId: OreId,
+  amount = 1,
+): { nextStash: OreInventory; nextGold: number; soldCount: number; earned: number } | null {
+  const have = stash[oreId] ?? 0;
+  const sellAmt = Math.min(have, Math.max(1, Math.floor(amount)));
+  if (sellAmt <= 0) return null;
+  const earned = sellAmt * getOreSellValue(oreId);
+  return {
+    nextStash: {
+      ...stash,
+      [oreId]: have - sellAmt,
+    },
+    nextGold: gold + earned,
+    soldCount: sellAmt,
+    earned,
+  };
+}
+
+export function sellGearFromBackpack(
+  backpackGear: readonly ForgedGearItem[],
+  gold: number,
+  itemIndex: number,
+): { nextBackpack: ForgedGearItem[]; nextGold: number; earned: number; soldItem: ForgedGearItem } | null {
+  if (itemIndex < 0 || itemIndex >= backpackGear.length) return null;
+  const target = backpackGear[itemIndex];
+  const earned = getGearSellValue(target);
+  if (earned <= 0) return null;
+  return {
+    nextBackpack: backpackGear.filter((_, idx) => idx !== itemIndex),
+    nextGold: gold + earned,
+    earned,
+    soldItem: target,
+  };
+}
+
+export function countLivingEnemies(
+  enemies: readonly Pick<Enemy, 'hp' | 'state'>[],
+): number {
+  let count = 0;
+  for (const e of enemies) {
+    if (e.state !== 'ko' && e.hp > 0) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function canDescendCaveFloor(
+  depth: number,
+  enemies: readonly Pick<Enemy, 'hp' | 'state'>[],
+  maxDepth = MAX_CAVE_DEPTH,
+): boolean {
+  return depth < maxDepth && countLivingEnemies(enemies) === 0;
 }
 
 export interface MiningHitResult {
@@ -1248,20 +1510,19 @@ export function getMonsterEssenceDrop(
   return 1;
 }
 
-export const MAX_MONSTER_DR = 0.88;
+export const MAX_MONSTER_DR = 0.2;
 
 export function getMonsterDamageReduction(depth: number, isBoss = false): number {
   if (depth <= 0) return 0;
   const clampedDepth = Math.round(depth);
   const tiers5 = Math.floor(clampedDepth / 5);
-  // 2% DR every depth down + additional 2% every 5 depths down
+  // Scales cleanly per depth & 5-depth milestones, capped at 20% DR
   const baseDr = Math.min(
     MAX_MONSTER_DR,
-    Number((clampedDepth * 0.02 + tiers5 * 0.02).toFixed(4)),
+    Number((clampedDepth * 0.01 + tiers5 * 0.015).toFixed(4)),
   );
   if (!isBoss) return baseDr;
-  const bossBonusDr = Math.min(0.2, 0.12 + tiers5 * 0.01);
-  return Math.min(MAX_MONSTER_DR, Number((baseDr + bossBonusDr).toFixed(4)));
+  return Math.min(MAX_MONSTER_DR, Number((baseDr + 0.06).toFixed(4)));
 }
 
 export function applyEnemyDamageReduction(

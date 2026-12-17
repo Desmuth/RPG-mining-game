@@ -1,9 +1,11 @@
 import React from 'react';
-import { Volume2, VolumeX, Pause, Settings, Lock } from 'lucide-react';
+import { Volume2, VolumeX, Pause, Settings, Lock, Backpack } from 'lucide-react';
 import { GEMS, LEVELS_PER_REGION, ORES, ORE_ORDER, getLevelInRegion } from '../game/data';
 import {
   FURNACE_UNLOCK_DEPTH,
   GEM_SYSTEM_UNLOCK_DEPTH,
+  getGearDurability,
+  getGearMaxDurability,
   getGemElementalDamage,
   getPickaxeOreDropRateBonus,
   isFurnaceUnlocked,
@@ -29,6 +31,7 @@ interface GameHudProps {
   onOpenForge: () => void;
   onOpenFurnace: () => void;
   onOpenGems: () => void;
+  onOpenBackpack: () => void;
   onOpenSettings: () => void;
   onToggleMute: () => void;
   onPause: () => void;
@@ -43,6 +46,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenForge,
   onOpenFurnace,
   onOpenGems,
+  onOpenBackpack,
   onOpenSettings,
   onToggleMute,
   onPause,
@@ -59,8 +63,13 @@ export const GameHud: React.FC<GameHudProps> = ({
   const weaponGem = weapon.infusedGem ? GEMS[weapon.infusedGem.type] : null;
   const weaponElemDmg = weapon.infusedGem ? getGemElementalDamage(weapon.infusedGem) : 0;
   const pickDropBonusPct = Math.round(getPickaxeOreDropRateBonus(pickaxe) * 100);
+  const weaponDur = getGearDurability(weapon);
+  const weaponMaxDur = getGearMaxDurability(weapon);
+  const pickDur = getGearDurability(pickaxe);
+  const pickMaxDur = getGearMaxDurability(pickaxe);
   const furnaceUnlocked = isFurnaceUnlocked(hud.stats.maxDepthReached);
   const gemSystemUnlocked = isGemSystemUnlocked(hud.stats.maxDepthReached);
+  const livingFoes = hud.livingEnemiesCount ?? 0;
 
   const oreStrip = (
     <div
@@ -175,8 +184,20 @@ export const GameHud: React.FC<GameHudProps> = ({
                   ? 'Surface'
                   : `D${hud.depth} · Lv ${getLevelInRegion(hud.depth)}/${LEVELS_PER_REGION}`}
               </div>
-              <div className="text-[11px] sm:text-xs font-semibold text-[#f5efe6] truncate max-w-[78px] sm:max-w-none">
-                {hud.biomeName}
+              <div className="text-[11px] sm:text-xs font-semibold text-[#f5efe6] truncate max-w-[110px] sm:max-w-none flex items-center gap-1.5">
+                <span className="truncate">{hud.biomeName}</span>
+                {hud.zone === 'cave' && (
+                  <span
+                    data-testid="hud-living-foes"
+                    className={`font-mono-num text-[10px] px-1.5 py-0.5 border shrink-0 ${
+                      livingFoes > 0
+                        ? 'border-[#ef4444]/60 bg-[#2a1216] text-[#fca5a5]'
+                        : 'border-[#4ade80]/60 bg-[#0f2418] text-[#86efac]'
+                    }`}
+                  >
+                    {livingFoes > 0 ? `${livingFoes} Foes` : 'Cleared'}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -186,7 +207,23 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* Top-Right Utility Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
-          {hud.zone === 'surface' && !hud.forgeOpen && !hud.furnaceOpen && !hud.gemModalOpen && (
+          {!hud.forgeOpen && !hud.furnaceOpen && !hud.gemModalOpen && !hud.backpackOpen && (
+            <button
+              type="button"
+              data-testid="hud-backpack-btn"
+              tabIndex={-1}
+              title="Open Backpack & Station Upgrades [B]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenBackpack();
+              }}
+              className="hearth-panel px-2.5 py-2 sm:px-3 text-[11px] sm:text-xs font-pixel text-[#fde047] hover:border-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+            >
+              <Backpack className="w-3.5 h-3.5 shrink-0" />
+              <span>Bag · {hud.gold}G</span>
+            </button>
+          )}
+          {hud.zone === 'surface' && !hud.forgeOpen && !hud.furnaceOpen && !hud.gemModalOpen && !hud.backpackOpen && (
             <>
               <button
                 type="button"
@@ -394,6 +431,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                         +{weaponElemDmg} {weaponGem.elementLabel}
                       </span>
                     )}
+                    <span className={weaponDur <= 8 ? 'text-[#f87171]' : 'text-[#9c9188]'}>
+                      {' '}
+                      · {weaponDur}/{weaponMaxDur} Dur
+                    </span>
                   </div>
                 </div>
               </button>
@@ -421,6 +462,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                     {pickDropBonusPct > 0 && (
                       <span className="text-[#4ade80]"> · +{pickDropBonusPct}% Ore</span>
                     )}
+                    <span className={pickDur <= 8 ? 'text-[#f87171]' : 'text-[#9c9188]'}>
+                      {' '}
+                      · {pickDur}/{pickMaxDur} Dur
+                    </span>
                   </div>
                 </div>
               </button>

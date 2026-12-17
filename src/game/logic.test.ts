@@ -21,12 +21,15 @@ import {
 import {
   BOSS_FIRST_KILL_GEM_CHANCE,
   BOSS_REMATCH_GEM_CHANCE,
+  DEFAULT_FORGE_UPGRADES,
   FURNACE_UNLOCK_DEPTH,
   GEM_SYSTEM_UNLOCK_DEPTH,
+  MAX_MONSTER_DR,
   applyCaveDefeat,
   applyCaveTreasureDefeat,
   applyEnemyDamageReduction,
   bankSatchelToStash,
+  canDescendCaveFloor,
   canEvolveGem,
   canForgeWithCrucible,
   canForgeWithOres,
@@ -37,6 +40,8 @@ import {
   computeMiningHit,
   computeSludgeSalvage,
   computeWeaponHit,
+  consumeGearDurability,
+  countLivingEnemies,
   deductCrucibleIngredients,
   deductSelectedOres,
   equipWeaponPreservingGem,
@@ -46,26 +51,36 @@ import {
   evolveWeaponInfusedGem,
   fuseGemToWeapon,
   generateCaveFloor,
+  getBellowsForgiveness,
   getBossGemDropChance,
   getEnemyAbilityTimings,
   getEnemyDepthScaling,
+  getGearDurability,
+  getGearSellValue,
   getGemDisplayName,
   getGemElementalDamage,
   getGemUpgradeCost,
+  getHammerForgiveness,
+  getMaxForgeSlots,
   getMonsterDamageReduction,
   getMonsterEssenceDrop,
   getMonsterEssenceDropChance,
+  getOreSellValue,
   getPickaxeOreDropRateBonus,
   getQualityLabel,
   getRockGemDropChance,
+  getStationUpgradeCost,
   getStrikeFxConfig,
   isFurnaceUnlocked,
   isGemSystemUnlocked,
   redeemSecretCode,
   rollPickaxeOreDropAmount,
+  sellGearFromBackpack,
+  sellOreFromStash,
   smeltAlloy,
   stepForgeHeat,
   upgradeGem,
+  upgradeStation,
   upgradeWeaponInfusedGem,
   FORGE_HEAT_DURATION_SEC,
   FORGE_HEAT_MAX_POINTS,
@@ -777,22 +792,24 @@ test('quality point scaling stays balanced up to 70 pts and monsters gain deeper
   assert.ok(d5.hpScale > d1.hpScale && d15.hpScale > d5.hpScale && d25.hpScale > d15.hpScale && d30.hpScale > d25.hpScale);
   assert.ok(d5.dmgScale > d1.dmgScale && d15.dmgScale > d5.dmgScale && d25.dmgScale > d15.dmgScale && d30.dmgScale > d25.dmgScale);
 
-  // Every depth down adds 2% DR + an additional 2% every 5 depths down
-  assert.ok(Math.abs(getMonsterDamageReduction(1) - 0.02) < 1e-9);
-  assert.ok(Math.abs(getMonsterDamageReduction(4) - 0.08) < 1e-9);
-  assert.ok(Math.abs(getMonsterDamageReduction(5) - 0.12) < 1e-9);
-  assert.ok(Math.abs(getMonsterDamageReduction(10) - 0.24) < 1e-9);
-  assert.ok(Math.abs(getMonsterDamageReduction(20) - 0.48) < 1e-9);
-  assert.ok(Math.abs(getMonsterDamageReduction(30) - 0.72) < 1e-9);
+  // Monster DR scales per depth & 5-depth tiers, and caps at 20% (MAX_MONSTER_DR = 0.2)
+  assert.equal(MAX_MONSTER_DR, 0.2);
+  assert.ok(Math.abs(getMonsterDamageReduction(1) - 0.01) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(5) - 0.065) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(10) - 0.13) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(20) - 0.2) < 1e-9);
+  assert.ok(Math.abs(getMonsterDamageReduction(30) - 0.2) < 1e-9);
 
-  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(10)), 76);
-  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(30)), 28);
+  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(10)), 87);
+  assert.equal(applyEnemyDamageReduction(100, getMonsterDamageReduction(30)), 80);
+  assert.equal(applyEnemyDamageReduction(100, 0.95), 80);
 
-  // Spawned normal enemies on depth 20 carry 48% DR, while bosses carry significantly higher DR
+  // Spawned enemies on depth 20 carry capped 20% DR
   const cave20 = generateCaveFloor(20, 404);
   assert.ok(cave20.enemies.length > 0);
   for (const enemy of cave20.enemies) {
     const expectedDr = getMonsterDamageReduction(20, Boolean(enemy.isBoss));
+    assert.ok(expectedDr <= 0.2);
     assert.ok(Math.abs((enemy.damageReduction ?? 0) - expectedDr) < 1e-9);
   }
 
@@ -915,7 +932,8 @@ test('remade 70-pt forging tiers, pickaxe ore drop bonus, rare deep high-tier or
     const bossDr = getMonsterDamageReduction(depth, true);
 
     assert.ok(boss.maxHp > avgMobHp * 5, `boss HP on D${depth} (${boss.maxHp}) vs mob (${avgMobHp})`);
-    assert.ok(bossDr >= mobDr + 0.12);
+    assert.ok(bossDr >= mobDr && bossDr <= MAX_MONSTER_DR);
+    if (depth === 5) assert.ok(bossDr > mobDr);
     assert.ok(Math.abs((boss.damageReduction ?? 0) - bossDr) < 1e-9);
   }
 });
@@ -997,3 +1015,79 @@ test('depth locks gate Furnace (D10) & Gem Infusion (D15), DEEP unlocks both, bo
   assert.equal(equipRes.nextGems.length, 2);
   assert.ok(equipRes.nextGems.some((g) => g.id === 'returned_topaz' && g.type === 'topaz' && g.level === 4));
 });
+
+test('floor-clear descent lock, anvil 1-5 slots, hammer & bellows upgrades, gear durability/breaking, and backpack selling', () => {
+  // 1. Must clear all living monsters on floor before descending
+  const mobA = { hp: 20, state: 'idle' as const };
+  const mobB = { hp: 0, state: 'ko' as const };
+  assert.equal(countLivingEnemies([mobA, mobB]), 1);
+  assert.equal(canDescendCaveFloor(1, [mobA, mobB]), false);
+  assert.equal(canDescendCaveFloor(1, [mobB]), true);
+  assert.equal(canDescendCaveFloor(MAX_CAVE_DEPTH, []), false);
+
+  // 2. Anvil upgrades unlock 1 -> 5 forge slots
+  const stash = { ...EMPTY_INVENTORY(), copper: 10, iron: 5 };
+  assert.equal(getMaxForgeSlots(1), 1);
+  assert.equal(getMaxForgeSlots(5), 5);
+  assert.equal(canForgeWithOres(stash, ['copper'], getMaxForgeSlots(1)), true);
+  assert.equal(canForgeWithOres(stash, ['copper', 'copper'], getMaxForgeSlots(1)), false);
+  assert.equal(deductCrucibleIngredients(stash, [], [{ kind: 'ore', oreId: 'copper' }, { kind: 'ore', oreId: 'iron' }], getMaxForgeSlots(1)), null);
+  assert.equal(canForgeWithCrucible(stash, [], [{ kind: 'ore', oreId: 'copper' }, { kind: 'ore', oreId: 'iron' }], getMaxForgeSlots(2)), true);
+
+  // 3. Hammer & Bellows upgrades make timing & heating bars more forgiving
+  const h1 = getHammerForgiveness(1);
+  const h5 = getHammerForgiveness(5);
+  assert.ok(h5.godAbs > h1.godAbs && h5.perfectAbs > h1.perfectAbs);
+  assert.ok(h5.speedScale < h1.speedScale);
+  // A strike at abs 0.065 is only Perfect at Hammer Lv.1, but becomes God Hit (+10) at Hammer Lv.5
+  assert.equal(evaluateForgeStrike(0.065, false, 1).grade, 'perfect');
+  assert.equal(evaluateForgeStrike(0.065, false, 5).grade, 'god');
+
+  const b1 = getBellowsForgiveness(1);
+  const b5 = getBellowsForgiveness(5);
+  assert.ok(b5.whiteHotDist > b1.whiteHotDist && b5.coolRateMult < b1.coolRateMult);
+  // Heat 0.57 is only Blazing at Bellows Lv.1, but becomes White-Hot (+40) at Bellows Lv.5
+  assert.equal(evaluateForgeHeat(0.57, false, 1).grade, 'ideal');
+  assert.equal(evaluateForgeHeat(0.57, false, 5).grade, 'white_hot');
+  const cool1 = stepForgeHeat(0.5, 1, 0, false, 1).nextHeat;
+  const cool5 = stepForgeHeat(0.5, 1, 0, false, 5).nextHeat;
+  assert.ok(cool5 > cool1);
+
+  // 4. Gear durability decreases sell price and breaks at 0
+  const freshBlade = computeForgedItem('weapon', ['voidium'], 50);
+  const maxDur = freshBlade.maxDurability ?? 60;
+  assert.ok(maxDur >= 60);
+  assert.equal(getGearDurability(freshBlade), maxDur);
+  const fullVal = getGearSellValue(freshBlade);
+  assert.ok(fullVal > 20);
+
+  const halfWear = consumeGearDurability(freshBlade, Math.floor(maxDur / 2));
+  assert.equal(halfWear.broke, false);
+  const halfVal = getGearSellValue(halfWear.nextItem!);
+  assert.ok(halfVal < fullVal && halfVal > 0);
+
+  const finalBreak = consumeGearDurability(halfWear.nextItem!, maxDur);
+  assert.equal(finalBreak.broke, true);
+  assert.equal(finalBreak.nextItem, null);
+  assert.equal(getGearSellValue(STARTER_WEAPON), 0);
+
+  // 5. Selling ores & gear and upgrading forge stations with Gold
+  const soldOre = sellOreFromStash(stash, 0, 'copper', 4);
+  assert.ok(soldOre !== null);
+  assert.equal(soldOre.nextStash.copper, 6);
+  assert.equal(soldOre.nextGold, 4 * getOreSellValue('copper'));
+
+  const soldGear = sellGearFromBackpack([freshBlade, halfWear.nextItem!], soldOre.nextGold, 0);
+  assert.ok(soldGear !== null);
+  assert.equal(soldGear.nextBackpack.length, 1);
+  assert.equal(soldGear.earned, fullVal);
+
+  const anvilCost1 = getStationUpgradeCost(1)!;
+  const upRes = upgradeStation(anvilCost1 + 10, DEFAULT_FORGE_UPGRADES(), 'anvil');
+  assert.ok(upRes !== null);
+  assert.equal(upRes.newLevel, 2);
+  assert.equal(upRes.nextGold, 10);
+  assert.equal(getMaxForgeSlots(upRes.nextUpgrades.anvilLevel), 2);
+  assert.equal(upgradeStation(1, DEFAULT_FORGE_UPGRADES(), 'anvil'), null);
+});
+

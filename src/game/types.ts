@@ -91,7 +91,14 @@ export interface GameSettings {
   autoWhiteHot?: boolean;
 }
 
+export interface ForgeUpgrades {
+  anvilLevel: number; // 1..5 -> 1..5 crucible material slots
+  hammerLevel: number; // 1..5 -> wider & calmer hammer strike timing bar
+  bellowsLevel: number; // 1..5 -> wider & steadier heat bar sweet spot
+}
+
 export interface ForgedGearItem {
+  id?: string;
   category: GearCategory;
   name: string;
   materialName: string;
@@ -101,6 +108,9 @@ export interface ForgedGearItem {
   unlockTier: number;
   color: string;
   accentColor: string;
+  durability?: number;
+  maxDurability?: number;
+  isStarter?: boolean;
   // Weapon stats
   damage: number;
   range: number;
@@ -329,15 +339,20 @@ export interface HudSnapshot {
   satchelEssences: number;
   gems: SocketGem[];
   satchelGems: SocketGem[];
+  gold: number;
+  backpackGear: ForgedGearItem[];
+  upgrades: ForgeUpgrades;
   forgeOpen: boolean;
   furnaceOpen: boolean;
   gemModalOpen: boolean;
+  backpackOpen: boolean;
   settingsOpen: boolean;
   settings: GameSettings;
   muted: boolean;
   prompt: InteractionPrompt | null;
   toastText: string | null;
   activeBoss?: { name: string; title: string; hp: number; maxHp: number } | null;
+  livingEnemiesCount?: number;
   lastDeathLostOres: number;
   entryDepth?: number;
   defeatedBossDepths?: number[];

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { BackpackModal } from './components/BackpackModal';
 import { ForgeModal } from './components/ForgeModal';
 import { FurnaceModal } from './components/FurnaceModal';
 import { GameHud } from './components/GameHud';
@@ -16,6 +17,7 @@ import {
 } from './game/data';
 import { detectTouchMobileDevice } from './game/device';
 import { GameEngine } from './game/engine';
+import { DEFAULT_FORGE_UPGRADES } from './game/logic';
 import type {
   CrucibleIngredient,
   ForgedAlloy,
@@ -44,9 +46,13 @@ const INITIAL_HUD: HudSnapshot = {
   satchelEssences: 0,
   gems: [],
   satchelGems: [],
+  gold: 0,
+  backpackGear: [],
+  upgrades: DEFAULT_FORGE_UPGRADES(),
   forgeOpen: false,
   furnaceOpen: false,
   gemModalOpen: false,
+  backpackOpen: false,
   settingsOpen: false,
   settings: {
     screenShake: true,
@@ -57,6 +63,7 @@ const INITIAL_HUD: HudSnapshot = {
   muted: false,
   prompt: null,
   toastText: null,
+  livingEnemiesCount: 0,
   activeBoss: null,
   lastDeathLostOres: 0,
   defeatedBossDepths: [],
@@ -77,6 +84,7 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [hasSave, setHasSave] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(() => detectTouchMobileDevice());
+  const [backpackTab, setBackpackTab] = useState<'inventory' | 'upgrades'>('inventory');
 
   useEffect(() => {
     const syncDevice = () => setIsTouchDevice(detectTouchMobileDevice());
@@ -153,6 +161,45 @@ export default function App() {
 
   const handleCloseGems = () => {
     engineRef.current?.setGemModalOpen(false);
+  };
+
+  const handleOpenBackpack = (initialTab: 'inventory' | 'upgrades' = 'inventory') => {
+    setBackpackTab(initialTab);
+    engineRef.current?.setBackpackOpen(true);
+  };
+
+  const handleCloseBackpack = () => {
+    engineRef.current?.setBackpackOpen(false);
+  };
+
+  const handleStoreInBackpack = (item: ForgedGearItem) => {
+    if (engineRef.current?.storeForgedInBackpack(item)) {
+      setHasSave(true);
+    }
+  };
+
+  const handleEquipBackpackGear = (index: number) => {
+    if (engineRef.current?.equipBackpackGear(index)) {
+      setHasSave(true);
+    }
+  };
+
+  const handleSellOre = (oreId: OreId, amount: number) => {
+    if (engineRef.current?.sellOre(oreId, amount)) {
+      setHasSave(true);
+    }
+  };
+
+  const handleSellBackpackGear = (index: number) => {
+    if (engineRef.current?.sellBackpackGear(index)) {
+      setHasSave(true);
+    }
+  };
+
+  const handleUpgradeStation = (station: 'anvil' | 'hammer' | 'bellows') => {
+    if (engineRef.current?.upgradeForgeStation(station)) {
+      setHasSave(true);
+    }
   };
 
   const handleUpgradeBagGem = (gemId: string) => {
@@ -317,6 +364,7 @@ export default function App() {
           onOpenForge={handleOpenForge}
           onOpenFurnace={handleOpenFurnace}
           onOpenGems={handleOpenGems}
+          onOpenBackpack={() => handleOpenBackpack('inventory')}
           onOpenSettings={handleOpenSettings}
           onToggleMute={handleToggleMute}
           onPause={handlePause}
@@ -327,6 +375,7 @@ export default function App() {
         !hud.forgeOpen &&
         !hud.furnaceOpen &&
         !hud.gemModalOpen &&
+        !hud.backpackOpen &&
         !hud.settingsOpen &&
         isTouchDevice && (
         <TouchControls
@@ -361,6 +410,19 @@ export default function App() {
         />
       )}
 
+      {hud.phase === 'playing' && hud.backpackOpen && (
+        <BackpackModal
+          hud={hud}
+          initialTab={backpackTab}
+          onEquipGear={handleEquipBackpackGear}
+          onSellGear={handleSellBackpackGear}
+          onSellOre={handleSellOre}
+          onUpgradeStation={handleUpgradeStation}
+          onOpenForge={handleOpenForge}
+          onClose={handleCloseBackpack}
+        />
+      )}
+
       {hud.phase === 'playing' && hud.forgeOpen && (
         <ForgeModal
           hud={hud}
@@ -368,8 +430,10 @@ export default function App() {
           onCompleteForge={handleCompleteForge}
           onOverheatForge={handleOverheatForge}
           onEquipItem={handleEquipForged}
+          onStoreInBackpack={handleStoreInBackpack}
           onSwitchToFurnace={handleOpenFurnace}
           onSwitchToGems={handleOpenGems}
+          onOpenUpgrades={() => handleOpenBackpack('upgrades')}
           onClose={handleCloseForge}
         />
       )}

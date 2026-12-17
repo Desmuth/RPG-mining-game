@@ -511,6 +511,7 @@ export const ORES: Record<OreId, OreDef> = {
 };
 
 export const STARTER_WEAPON: ForgedGearItem = {
+  id: 'starter_weapon',
   category: 'weapon',
   name: 'Rusty Hammer-Blade',
   materialName: 'Scrap',
@@ -520,6 +521,9 @@ export const STARTER_WEAPON: ForgedGearItem = {
   unlockTier: 1,
   color: '#8c6d5a',
   accentColor: '#cbd5e1',
+  durability: 60,
+  maxDurability: 60,
+  isStarter: true,
   damage: 16,
   range: 48,
   knockback: 0,
@@ -531,6 +535,7 @@ export const STARTER_WEAPON: ForgedGearItem = {
 };
 
 export const STARTER_PICKAXE: ForgedGearItem = {
+  id: 'starter_pickaxe',
   category: 'pickaxe',
   name: 'Worn Iron Pick',
   materialName: 'Scrap',
@@ -540,6 +545,9 @@ export const STARTER_PICKAXE: ForgedGearItem = {
   unlockTier: 1,
   color: '#78716c',
   accentColor: '#d6d3d1',
+  durability: 60,
+  maxDurability: 60,
+  isStarter: true,
   damage: 0,
   range: 48,
   knockback: 0,
@@ -551,6 +559,7 @@ export const STARTER_PICKAXE: ForgedGearItem = {
 };
 
 export const STARTER_ARMOR: ForgedGearItem = {
+  id: 'starter_armor',
   category: 'armor',
   name: 'Leather Smith Apron',
   materialName: 'Leather',
@@ -560,6 +569,9 @@ export const STARTER_ARMOR: ForgedGearItem = {
   unlockTier: 1,
   color: '#7c4d34',
   accentColor: '#f59e0b',
+  durability: 60,
+  maxDurability: 60,
+  isStarter: true,
   damage: 0,
   range: 0,
   knockback: 0,

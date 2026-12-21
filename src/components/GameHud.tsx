@@ -1,5 +1,5 @@
 import React from 'react';
-import { Volume2, VolumeX, Pause, Settings, Lock, Backpack, Wind, Zap } from 'lucide-react';
+import { Volume2, VolumeX, Pause, Settings, Lock, Backpack, Wind, Zap, Users } from 'lucide-react';
 import { GEMS, LEVELS_PER_REGION, ORES, ORE_ORDER, getLevelInRegion } from '../game/data';
 import {
   FURNACE_UNLOCK_DEPTH,
@@ -36,6 +36,8 @@ interface GameHudProps {
   onOpenFurnace: () => void;
   onOpenGems: () => void;
   onOpenRaces: () => void;
+  onOpenCoop: () => void;
+  coopTeamSize?: number;
   onOpenBackpack: () => void;
   onOpenSettings: () => void;
   onToggleMute: () => void;
@@ -54,6 +56,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenFurnace,
   onOpenGems,
   onOpenRaces,
+  onOpenCoop,
+  coopTeamSize = 1,
   onOpenBackpack,
   onOpenSettings,
   onToggleMute,
@@ -332,20 +336,36 @@ export const GameHud: React.FC<GameHudProps> = ({
         {/* Top-Right Utility Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
           {!hud.forgeOpen && !hud.furnaceOpen && !hud.gemModalOpen && !hud.backpackOpen && !hud.raceModalOpen && (
-            <button
-              type="button"
-              data-testid="hud-backpack-btn"
-              tabIndex={-1}
-              title="Open Backpack & Station Upgrades [B]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onOpenBackpack();
-              }}
-              className="hearth-panel px-2.5 py-2 sm:px-3 sm:py-2.5 text-[11px] sm:text-xs font-pixel text-[#fde047] hover:border-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5"
-            >
-              <Backpack className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              <span>Bag · {hud.gold}G</span>
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid="hud-coop-btn"
+                tabIndex={-1}
+                title="Team Co-op (Mine Together, Watch Forging, Trade)"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenCoop();
+                }}
+                className="hearth-panel px-2 py-2 sm:px-2.5 sm:py-2.5 text-[11px] sm:text-xs font-pixel text-[#7dd3fc] hover:border-[#38bdf8] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1"
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>{coopTeamSize > 1 ? `Team ${coopTeamSize}/4` : 'Team'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="hud-backpack-btn"
+                tabIndex={-1}
+                title="Open Backpack & Station Upgrades [B]"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenBackpack();
+                }}
+                className="hearth-panel px-2 py-2 sm:px-2.5 sm:py-2.5 text-[11px] sm:text-xs font-pixel text-[#fde047] hover:border-[#fbbf24] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1"
+              >
+                <Backpack className="w-3.5 h-3.5 shrink-0" />
+                <span>Bag · {hud.gold}G</span>
+              </button>
+            </>
           )}
           {hud.zone === 'surface' &&
             !hud.forgeOpen &&

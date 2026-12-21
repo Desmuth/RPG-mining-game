@@ -49,6 +49,8 @@ import { BellowsHearthStage } from './BellowsHearthStage';
 import { AlloyIngotIcon, ArmorIcon, OreGemIcon, PickaxeIcon, WeaponIcon } from './PixelIcons';
 import { QuenchStage } from './QuenchStage';
 
+import type { CoopForgeEventKind } from '../game/coopLogic';
+
 interface ForgeModalProps {
   hud: HudSnapshot;
   onStartForge: (ingredients: CrucibleIngredient[]) => boolean;
@@ -60,6 +62,7 @@ interface ForgeModalProps {
   onSwitchToFurnace: () => void;
   onSwitchToGems?: () => void;
   onOpenUpgrades?: () => void;
+  onForgeEvent?: (evt: { kind: CoopForgeEventKind; label: string; color: string }) => void;
   onClose: () => void;
 }
 
@@ -93,6 +96,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
   onSwitchToFurnace,
   onSwitchToGems,
   onOpenUpgrades,
+  onForgeEvent,
   onClose,
 }) => {
   const [stage, setStage] = useState<ForgeStage>('setup');
@@ -251,6 +255,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
         const result = evaluateForgeHeat(heatLevelRef.current, autoWhiteHot, bellowsLevel);
         heatResultRef.current = result;
         setHeatResult(result);
+        onForgeEvent?.({ kind: 'heat', label: result.label, color: result.color });
         sound.playForgeStrike(
           result.points >= 40 ? 'god' : result.points >= 20 ? 'great' : 'good',
         );
@@ -266,7 +271,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [stage, autoWhiteHot, bellowsLevel]);
+  }, [stage, autoWhiteHot, bellowsLevel, onForgeEvent]);
 
   // Animate oscillating needle during active minigame strikes
   useEffect(() => {
@@ -322,6 +327,7 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
       hud.settings.autoGodHit,
       hammerLevel,
     );
+    onForgeEvent?.({ kind: 'strike', label: result.label, color: result.color });
     const fxCfg = getStrikeFxConfig(result.grade);
     sound.playForgeStrike(result.grade);
 
@@ -357,6 +363,11 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
           isSpaceArmor,
         );
         onOrbitLost?.(lostBlueprint);
+        onForgeEvent?.({
+          kind: 'orbit_lost',
+          label: 'BLOWN INTO ORBIT!',
+          color: '#fb923c',
+        });
         setStage('quench_lost');
         return;
       }
@@ -371,12 +382,17 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
         isSpaceArmor,
       );
       onCompleteForge(created);
+      onForgeEvent?.({
+        kind: 'complete',
+        label: `Forged ${created.name}!`,
+        color: '#38bdf8',
+      });
       setForgedItem(created);
       setEquippedResult(false);
       setStoredResult(false);
       setStage('result');
     },
-    [template, weaponType, isSpaceArmor, selectedIngredients, onCompleteForge, onOrbitLost],
+    [template, weaponType, isSpaceArmor, selectedIngredients, onCompleteForge, onOrbitLost, onForgeEvent],
   );
 
   // Allow Space/Enter to pump or strike during active stages, and Esc to close safely

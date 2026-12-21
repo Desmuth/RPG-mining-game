@@ -143,7 +143,21 @@ import {
   type RedeemCodeResult,
   type StoredSaveSlot,
 } from './logic';
-import { GAMEPLAY_CHEAT_CODES } from './pvpLogic';
+import { GAMEPLAY_CHEAT_CODES, lerpPvpValue } from './pvpLogic';
+import {
+  applyTradeDelta,
+  canEnterSpaceInCoop,
+  getCoopMonsterHpMult,
+  type CoopForgeEvent,
+  type CoopForgeEventKind,
+  type CoopLootPool,
+  type CoopLootShare,
+  type CoopMemberSummary,
+  type CoopPoseSnapshot,
+  type CoopVoteKind,
+  type TradeInventorySnapshot,
+  type TradeOffer,
+} from './coopLogic';
 import { sound } from './audio';
 import {
   getAnvilSprite,
@@ -223,6 +237,49 @@ export interface LandedCosmicPickup {
   x: number;
   y: number;
   item: ForgedGearItem;
+}
+
+export interface CoopEngineCallbacks {
+  onDistributeLoot?: (pool: CoopLootPool, sourceLabel: string) => void;
+  onRequestVote?: (kind: CoopVoteKind, targetDepth: number, seed: number) => void;
+}
+
+interface RemotePeerRenderState {
+  id: string;
+  name: string;
+  zone: ZoneKind;
+  depth: number;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  facing: 1 | -1;
+  walkDist: number;
+  hp: number;
+  maxHp: number;
+  isForging: boolean;
+  swingActive: boolean;
+  swingAngle: number;
+  rollActive: boolean;
+  armorColor: string;
+  armorAccent: string;
+  weaponColor: string;
+  weaponAccent: string;
+  isCosmic: boolean;
+  isCelestial: boolean;
+  lastSeenMs: number;
+}
+
+interface RemoteForgePopup {
+  id: number;
+  x: number;
+  y: number;
+  text: string;
+  kind: CoopForgeEventKind;
+  isGodHit: boolean;
+  color: string;
+  life: number;
+  maxLife: number;
 }
 
 export interface SaveData {
@@ -354,6 +411,15 @@ export class GameEngine {
     guaranteedOrbitReturn: false,
     santaTheme: false,
   };
+
+  // Team Co-op (max 4 players)
+  private coopTeamSize = 1;
+  private coopLocalId = 'local';
+  private coopMembers: CoopMemberSummary[] = [];
+  private remotePeers = new Map<string, RemotePeerRenderState>();
+  private forgePopups: RemoteForgePopup[] = [];
+  private coopCallbacks: CoopEngineCallbacks | null = null;
+  private nextForgePopupId = 1;
 
   // Player
   private px = 12 * TILE_SIZE;
@@ -1059,6 +1125,258 @@ export class GameEngine {
     this.touchMoveY = 0;
     this.touchAttackHeld = false;
     this.syncBodyState();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setCoopCallbacks(cb: CoopEngineCallbacks | null): void {
+    this.coopCallbacks = cb;
+  }
+
+  public setCoopTeamState(
+    teamSize: number,
+    localId: string,
+    members: CoopMemberSummary[],
+  ): void {
+    this.coopTeamSize = Math.max(1, teamSize);
+    this.coopLocalId = localId || 'local';
+    this.coopMembers = members;
+    const validIds = new Set(members.map((m) => m.id));
+    for (const [id, peer] of this.remotePeers.entries()) {
+      if (!validIds.has(id)) {
+        this.remotePeers.delete(id);
+      } else {
+        const match = members.find((m) => m.id === id);
+        if (match) {
+          peer.name = match.name;
+          peer.isForging = match.isForging;
+          peer.hp = match.hp;
+          peer.maxHp = match.maxHp;
+        }
+      }
+    }
+    this.hudDirty = true;
+  }
+
+  public upsertRemotePeerPose(pose: CoopPoseSnapshot, displayName?: string): void {
+    if (!pose || pose.id === this.coopLocalId) return;
+    const existing = this.remotePeers.get(pose.id);
+    if (existing) {
+      const zoneChanged = existing.zone !== pose.zone || existing.depth !== pose.depth;
+      existing.zone = pose.zone;
+      existing.depth = pose.depth;
+      existing.targetX = pose.x;
+      existing.targetY = pose.y;
+      if (zoneChanged || Math.hypot(pose.x - existing.x, pose.y - existing.y) > 220) {
+        existing.x = pose.x;
+        existing.y = pose.y;
+      }
+      existing.facing = pose.facing;
+      existing.walkDist = pose.walkDist;
+      existing.hp = pose.hp;
+      existing.maxHp = pose.maxHp;
+      existing.isForging = pose.isForging;
+      existing.swingActive = pose.swingActive;
+      existing.swingAngle = pose.swingAngle;
+      existing.rollActive = pose.rollActive;
+      existing.armorColor = pose.armorColor;
+      existing.armorAccent = pose.armorAccent;
+      existing.weaponColor = pose.weaponColor;
+      existing.weaponAccent = pose.weaponAccent;
+      existing.isCosmic = pose.isCosmic;
+      existing.isCelestial = pose.isCelestial;
+      existing.lastSeenMs = performance.now();
+      if (displayName) existing.name = displayName;
+    } else {
+      const summary = this.coopMembers.find((m) => m.id === pose.id);
+      this.remotePeers.set(pose.id, {
+        id: pose.id,
+        name: displayName ?? summary?.name ?? 'Ally',
+        zone: pose.zone,
+        depth: pose.depth,
+        x: pose.x,
+        y: pose.y,
+        targetX: pose.x,
+        targetY: pose.y,
+        facing: pose.facing,
+        walkDist: pose.walkDist,
+        hp: pose.hp,
+        maxHp: pose.maxHp,
+        isForging: pose.isForging,
+        swingActive: pose.swingActive,
+        swingAngle: pose.swingAngle,
+        rollActive: pose.rollActive,
+        armorColor: pose.armorColor,
+        armorAccent: pose.armorAccent,
+        weaponColor: pose.weaponColor,
+        weaponAccent: pose.weaponAccent,
+        isCosmic: pose.isCosmic,
+        isCelestial: pose.isCelestial,
+        lastSeenMs: performance.now(),
+      });
+    }
+  }
+
+  public removeRemotePeer(peerId: string): void {
+    this.remotePeers.delete(peerId);
+  }
+
+  public getLocalCoopPoseSnapshot(playerId: string): CoopPoseSnapshot {
+    return {
+      id: playerId,
+      zone: this.zone,
+      depth: this.depth,
+      x: Math.round(this.px * 10) / 10,
+      y: Math.round(this.py * 10) / 10,
+      facing: this.pFacing >= 0 ? 1 : -1,
+      walkDist: Math.round(this.walkDist),
+      hp: Math.round(this.hp),
+      maxHp: Math.round(this.maxHp),
+      isForging: this.forgeOpen || this.furnaceOpen,
+      swingActive: this.swingTimer > 0,
+      swingAngle: Math.round(this.swingAngle * 100) / 100,
+      rollActive: this.rollTimer > 0,
+      armorColor: this.armor.color,
+      armorAccent: this.armor.accentColor,
+      weaponColor: this.weapon.color,
+      weaponAccent: this.weapon.accentColor,
+      isCosmic: Boolean(this.weapon.isCosmic || this.armor.isCosmic),
+      isCelestial: Boolean(this.weapon.isCelestial || this.armor.isCelestial),
+    };
+  }
+
+  public getLocalCoopMemberSummary(
+    playerId: string,
+    playerName: string,
+    isHost: boolean,
+  ): CoopMemberSummary {
+    return {
+      id: playerId,
+      name: playerName.trim().slice(0, 18) || 'Blacksmith',
+      zone: this.zone,
+      depth: this.depth,
+      hp: Math.round(this.hp),
+      maxHp: Math.round(this.maxHp),
+      isHost,
+      isForging: this.forgeOpen || this.furnaceOpen,
+      armorColor: this.armor.color,
+      armorAccent: this.armor.accentColor,
+      weaponColor: this.weapon.color,
+      weaponAccent: this.weapon.accentColor,
+      weaponName: this.weapon.name,
+      isCosmic: Boolean(this.weapon.isCosmic || this.armor.isCosmic),
+      isCelestial: Boolean(this.weapon.isCelestial || this.armor.isCelestial),
+    };
+  }
+
+  public pushRemoteForgePopup(evt: CoopForgeEvent): void {
+    const isGodHit = evt.label.toLowerCase().includes('god hit');
+    const peer = this.remotePeers.get(evt.peerId);
+    const fx = peer ? peer.x : evt.x || ANVIL_TILE.x * TILE_SIZE + 16;
+    const fy = peer ? peer.y : evt.y || ANVIL_TILE.y * TILE_SIZE + 16;
+    const maxLife = isGodHit ? 2.1 : evt.kind === 'complete' || evt.kind === 'orbit_lost' ? 2.2 : 1.45;
+    this.forgePopups.push({
+      id: this.nextForgePopupId++,
+      x: fx,
+      y: fy,
+      text: evt.label,
+      kind: evt.kind,
+      isGodHit,
+      color: evt.color || (isGodHit ? '#fde047' : '#ffffff'),
+      life: maxLife,
+      maxLife,
+    });
+    if (isGodHit) {
+      sound.playCosmicChime();
+      this.spawnBurst(fx, fy - 12, 16, '#fef08a', '#f59e0b');
+    } else if (evt.kind === 'orbit_lost') {
+      this.spawnBurst(fx, fy - 10, 18, '#f97316', '#ef4444');
+    } else if (evt.kind === 'complete') {
+      this.spawnBurst(fx, fy - 8, 12, '#38bdf8', '#fef08a');
+    }
+    this.showToast(`${evt.peerName}: ${evt.label}`);
+  }
+
+  public enterCaveCoop(depth: number, seed: number): void {
+    if (this.phase === 'title') {
+      this.phase = 'playing';
+    }
+    this.enterCave(depth, seed);
+  }
+
+  public enterDungeonCoop(_seed: number): void {
+    if (this.zone === 'cave' && this.caveGrid) {
+      this.enterSecretDungeon();
+    } else {
+      this.enterCave(this.depth || 1);
+      this.enterSecretDungeon();
+    }
+  }
+
+  public grantCoopLoot(share: CoopLootShare, sourceLabel: string): void {
+    const bits: string[] = [];
+    for (const entry of share.ores) {
+      if (entry.amount <= 0) continue;
+      if (this.isCombatZone()) {
+        this.satchel[entry.oreId] = (this.satchel[entry.oreId] ?? 0) + entry.amount;
+      } else {
+        this.stash[entry.oreId] = (this.stash[entry.oreId] ?? 0) + entry.amount;
+      }
+      const def = ORES[entry.oreId];
+      bits.push(`+${entry.amount} ${def?.shortName ?? entry.oreId}`);
+    }
+    if (share.essences > 0) {
+      if (this.isCombatZone()) this.satchelEssences += share.essences;
+      else this.essences += share.essences;
+      bits.push(`+${share.essences} Ess`);
+    }
+    if (share.gold > 0) {
+      this.gold += share.gold;
+      bits.push(`+${share.gold}g`);
+    }
+    if (share.gemFragments > 0) {
+      this.gemFragments += share.gemFragments;
+      bits.push(`+${share.gemFragments} Frag`);
+    }
+    for (const gem of share.gems) {
+      const normalized = { ...gem, id: `coop-${this.nextEntityId++}-${Date.now()}` };
+      if (this.isCombatZone()) this.satchelGems = [...this.satchelGems, normalized];
+      else this.gems = [...this.gems, normalized];
+      const gDef = GEMS[gem.type];
+      bits.push(`+Lv.${gem.level} ${gDef?.name ?? gem.type}`);
+    }
+    if (bits.length > 0) {
+      this.spawnFloatingText(this.px, this.py - 26, bits.slice(0, 2).join(' '), '#fde047');
+      this.showToast(`Team Share (${sourceLabel}): ${bits.join(', ')}`);
+      this.saveToStorage();
+      this.hudDirty = true;
+      this.pushHud(true);
+    }
+  }
+
+  public getTradeInventorySnapshot(): TradeInventorySnapshot {
+    return {
+      backpackGear: this.backpackGear.map((g) => ({ ...g })),
+      ores: { ...this.stash },
+      gems: this.gems.map((g) => ({ ...g })),
+      gold: Math.round(this.gold),
+      essences: Math.round(this.essences),
+      gemFragments: Math.round(this.gemFragments),
+    };
+  }
+
+  public applyCoopTrade(give: TradeOffer, receive: TradeOffer): void {
+    const next = applyTradeDelta(this.getTradeInventorySnapshot(), give, receive);
+    this.backpackGear = next.backpackGear.map((g) => this.normalizeGearItem(g));
+    this.stash = next.ores;
+    this.gems = next.gems;
+    this.gold = next.gold;
+    this.essences = next.essences;
+    this.gemFragments = next.gemFragments;
+    sound.playHeal();
+    this.spawnBurst(this.px, this.py - 8, 16, '#38bdf8', '#fde047');
+    this.showToast('Trade completed!');
+    this.saveToStorage();
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -2183,6 +2501,12 @@ export class GameEngine {
   }
 
   private enterSpace(spawnAt?: { x: number; y: number }): void {
+    const coopCheck = canEnterSpaceInCoop(this.coopTeamSize);
+    if (!coopCheck.ok) {
+      sound.playMineHit(false);
+      this.showToast(coopCheck.reason ?? 'You cannot enter Space as a team!');
+      return;
+    }
     // Every fresh trip into Space from the surface regenerates a brand-new world!
     if (!spawnAt) {
       this.spaceWorldSeed = Math.floor(Math.random() * 2_000_000_000) + 1;
@@ -2550,7 +2874,8 @@ export class GameEngine {
       const cfg = ENEMY_CONFIGS[kind];
       const ex = TILE_SIZE * 3 + ((i + 0.5) / count) * (w - TILE_SIZE * 6);
       const ey = TILE_SIZE * (3 + (i % 2) * 2.2);
-      const hp = Math.round(cfg.maxHp * (isBoss ? 0.58 : hpScale * (0.95 + wave * 0.14)));
+      const coopHpMult = getCoopMonsterHpMult(this.coopTeamSize);
+      const hp = Math.round(cfg.maxHp * (isBoss ? 0.58 : hpScale * (0.95 + wave * 0.14)) * coopHpMult);
       const dmg = Math.max(2, Math.round(cfg.damage * (isBoss ? 0.85 : dmgScale * (0.95 + wave * 0.08))));
       this.enemies.push({
         id: this.nextEntityId++,
@@ -2636,7 +2961,7 @@ export class GameEngine {
     this.pushHud(true);
   }
 
-  private enterCave(targetDepth: number): void {
+  private enterCave(targetDepth: number, forcedSeed?: number): void {
     const clampedDepth = Math.max(1, Math.min(MAX_CAVE_DEPTH, targetDepth));
     this.zone = 'cave';
     this.mapCacheDirty = true;
@@ -2651,12 +2976,22 @@ export class GameEngine {
       this.entryDepth = Math.min(clampedDepth, MAX_CAVE_DEPTH);
     }
 
-    this.runSeed = (Date.now() & 0xffffff) + clampedDepth * 313;
+    this.runSeed =
+      typeof forcedSeed === 'number'
+        ? forcedSeed
+        : (Date.now() & 0xffffff) + clampedDepth * 313;
     const generated = generateCaveFloor(
       clampedDepth,
       this.runSeed,
       this.getRaceBonuses().luckBonus,
     );
+    const coopHpMult = getCoopMonsterHpMult(this.coopTeamSize);
+    if (coopHpMult > 1) {
+      for (const e of generated.enemies) {
+        e.maxHp = Math.max(1, Math.round(e.maxHp * coopHpMult));
+        e.hp = e.maxHp;
+      }
+    }
     this.caveGrid = generated.grid;
     this.ores = generated.ores;
     this.enemies = generated.enemies;
@@ -3156,6 +3491,15 @@ export class GameEngine {
         const dx = this.caveGrid.secretDoorX * TILE_SIZE + 16;
         const dy = this.caveGrid.secretDoorY * TILE_SIZE + 16;
         if (Math.hypot(this.px - dx, this.py - dy) < 50) {
+          if (this.coopTeamSize > 1 && this.coopCallbacks?.onRequestVote) {
+            this.coopCallbacks.onRequestVote(
+              'enter_dungeon',
+              this.depth,
+              (Date.now() & 0xffffff) + this.depth * 911,
+            );
+            this.showToast('Vote started: Waiting for teammates to enter Secret Sanctum...');
+            return;
+          }
           this.enterSecretDungeon();
           return;
         }
@@ -3176,6 +3520,15 @@ export class GameEngine {
           this.showToast(
             `Clear all ${living} monster${living === 1 ? '' : 's'} on this floor first!`,
           );
+          return;
+        }
+        if (this.coopTeamSize > 1 && this.coopCallbacks?.onRequestVote) {
+          this.coopCallbacks.onRequestVote(
+            'descend',
+            this.depth + 1,
+            (Date.now() & 0xffffff) + (this.depth + 1) * 313,
+          );
+          this.showToast(`Vote started: Waiting for teammates to descend to Depth ${this.depth + 1}...`);
           return;
         }
         this.enterCave(this.depth + 1);
@@ -3207,6 +3560,7 @@ export class GameEngine {
     this.trauma = Math.max(0, this.trauma - dt * 2.4);
     this.updateParticles(dt);
     this.updateFloatingTexts(dt);
+    this.updateCoopVisuals(dt);
 
     // Ambient embers & garden fireflies even on title screen!
     if (this.zone === 'surface' && Math.random() < dt * 10) {
@@ -4393,6 +4747,9 @@ export class GameEngine {
     this.hitstopTimer = 0.04;
     this.spawnBurst(ore.x, ore.y, 10, '#94a3b8', '#e2e8f0');
 
+    const coopOreEntries: Array<{ oreId: OreId; amount: number }> = [];
+    const coopGems: SocketGem[] = [];
+
     for (const entry of ore.drops) {
       const oreDef = ORES[entry.oreId];
       const rawAmount = rollPickaxeOreDropAmount(
@@ -4407,22 +4764,26 @@ export class GameEngine {
           ? Math.floor(rawAmount * oreMult) + (Math.random() < (rawAmount * oreMult) % 1 ? 1 : 0)
           : rawAmount;
       this.spawnBurst(ore.x, ore.y, 6, oreDef.color, oreDef.highlight);
-      for (let k = 0; k < finalAmount; k++) {
-        const ang = Math.random() * Math.PI * 2;
-        const spd = 48 + Math.random() * 58;
-        this.pickups.push({
-          id: this.nextEntityId++,
-          kind: 'ore',
-          oreId: entry.oreId,
-          x: ore.x,
-          y: ore.y,
-          vx: Math.cos(ang) * spd,
-          vy: Math.sin(ang) * spd,
-          z: 6,
-          vz: 75 + Math.random() * 35,
-          amount: 1,
-          age: 0,
-        });
+      if (this.coopTeamSize > 1 && this.coopCallbacks?.onDistributeLoot) {
+        coopOreEntries.push({ oreId: entry.oreId, amount: finalAmount });
+      } else {
+        for (let k = 0; k < finalAmount; k++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 48 + Math.random() * 58;
+          this.pickups.push({
+            id: this.nextEntityId++,
+            kind: 'ore',
+            oreId: entry.oreId,
+            x: ore.x,
+            y: ore.y,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            z: 6,
+            vz: 75 + Math.random() * 35,
+            amount: 1,
+            age: 0,
+          });
+        }
       }
     }
 
@@ -4432,44 +4793,71 @@ export class GameEngine {
       const dropLevel = ore.gemDropLevel ?? 1;
       const ang = Math.random() * Math.PI * 2;
       this.spawnBurst(ore.x, ore.y, 12, gemDef.color, gemDef.highlight);
-      this.pickups.push({
-        id: this.nextEntityId++,
-        kind: 'gem',
-        oreId: 'coal',
-        gemType: ore.gemDrop,
-        gemLevel: dropLevel,
-        x: ore.x,
-        y: ore.y,
-        vx: Math.cos(ang) * 52,
-        vy: Math.sin(ang) * 52,
-        z: 9,
-        vz: 110,
-        amount: 1,
-        age: 0,
-      });
+      if (this.coopTeamSize > 1 && this.coopCallbacks?.onDistributeLoot) {
+        coopGems.push({
+          id: `ore-gem-${this.nextEntityId++}`,
+          type: ore.gemDrop,
+          level: dropLevel,
+        });
+      } else {
+        this.pickups.push({
+          id: this.nextEntityId++,
+          kind: 'gem',
+          oreId: 'coal',
+          gemType: ore.gemDrop,
+          gemLevel: dropLevel,
+          x: ore.x,
+          y: ore.y,
+          vx: Math.cos(ang) * 52,
+          vy: Math.sin(ang) * 52,
+          z: 9,
+          vz: 110,
+          amount: 1,
+          age: 0,
+        });
+      }
+    }
+
+    if (
+      this.coopTeamSize > 1 &&
+      this.coopCallbacks?.onDistributeLoot &&
+      (coopOreEntries.length > 0 || coopGems.length > 0)
+    ) {
+      this.coopCallbacks.onDistributeLoot(
+        { ores: coopOreEntries, gems: coopGems, essences: 0, gold: 0, gemFragments: 0 },
+        ore.sparkling ? 'Sparkling Ore' : 'Ore Vein',
+      );
+      this.stats.oresMined += 1;
     }
   }
 
   private dropMonsterLoot(enemy: Enemy): void {
     const cfg = ENEMY_CONFIGS[enemy.kind];
+    const inCoopSplit = Boolean(this.coopTeamSize > 1 && this.coopCallbacks?.onDistributeLoot);
+    const coopOres: Array<{ oreId: OreId; amount: number }> = [];
+    const coopGems: SocketGem[] = [];
     const oreDrops = enemy.isBoss ? 5 : 1;
     for (let i = 0; i < oreDrops; i++) {
       const oreId = cfg.drops[Math.floor(Math.random() * cfg.drops.length)];
-      const ang = Math.random() * Math.PI * 2;
-      const spd = enemy.isBoss ? 55 + Math.random() * 45 : 40;
-      this.pickups.push({
-        id: this.nextEntityId++,
-        kind: 'ore',
-        oreId,
-        x: enemy.x,
-        y: enemy.y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        z: 6,
-        vz: 80 + Math.random() * 35,
-        amount: 1,
-        age: 0,
-      });
+      if (inCoopSplit) {
+        coopOres.push({ oreId, amount: 1 });
+      } else {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = enemy.isBoss ? 55 + Math.random() * 45 : 40;
+        this.pickups.push({
+          id: this.nextEntityId++,
+          kind: 'ore',
+          oreId,
+          x: enemy.x,
+          y: enemy.y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          z: 6,
+          vz: 80 + Math.random() * 35,
+          amount: 1,
+          age: 0,
+        });
+      }
     }
 
     // Regular monsters rarely drop Essences; bosses always drop a jackpot + guaranteed gem!
@@ -4477,19 +4865,21 @@ export class GameEngine {
     const eAng = Math.random() * Math.PI * 2;
     if (essenceAmount > 0) {
       this.spawnBurst(enemy.x, enemy.y, enemy.isBoss ? 22 : 8, '#a855f7', '#f0abfc');
-      this.pickups.push({
-        id: this.nextEntityId++,
-        kind: 'essence',
-        oreId: 'coal',
-        x: enemy.x,
-        y: enemy.y,
-        vx: Math.cos(eAng) * 46,
-        vy: Math.sin(eAng) * 46,
-        z: 8,
-        vz: 95,
-        amount: essenceAmount,
-        age: 0,
-      });
+      if (!inCoopSplit) {
+        this.pickups.push({
+          id: this.nextEntityId++,
+          kind: 'essence',
+          oreId: 'coal',
+          x: enemy.x,
+          y: enemy.y,
+          vx: Math.cos(eAng) * 46,
+          vy: Math.sin(eAng) * 46,
+          z: 8,
+          vz: 95,
+          amount: essenceAmount,
+          age: 0,
+        });
+      }
     }
 
     const spaceEid = this.spaceEnemyIdMap.get(enemy.id);
@@ -4549,21 +4939,29 @@ export class GameEngine {
         const gemLevel = inSpace ? rollSpaceGemLevel(Math.random) : 1;
         const gemDef = GEMS[gemDrop];
         this.spawnBurst(enemy.x, enemy.y, 18, gemDef.color, gemDef.highlight);
-        this.pickups.push({
-          id: this.nextEntityId++,
-          kind: 'gem',
-          oreId: 'coal',
-          gemType: gemDrop,
-          gemLevel,
-          x: enemy.x,
-          y: enemy.y,
-          vx: Math.cos(eAng + 1.5) * 52,
-          vy: Math.sin(eAng + 1.5) * 52,
-          z: 10,
-          vz: 115,
-          amount: 1,
-          age: 0,
-        });
+        if (inCoopSplit) {
+          coopGems.push({
+            id: `boss-gem-${this.nextEntityId++}`,
+            type: gemDrop,
+            level: gemLevel,
+          });
+        } else {
+          this.pickups.push({
+            id: this.nextEntityId++,
+            kind: 'gem',
+            oreId: 'coal',
+            gemType: gemDrop,
+            gemLevel,
+            x: enemy.x,
+            y: enemy.y,
+            vx: Math.cos(eAng + 1.5) * 52,
+            vy: Math.sin(eAng + 1.5) * 52,
+            z: 10,
+            vz: 115,
+            amount: 1,
+            age: 0,
+          });
+        }
         this.showToast(
           celestialToast
             ? `${enemy.name} slain! ${celestialToast}`
@@ -4576,6 +4974,23 @@ export class GameEngine {
       } else {
         this.showToast(celestialToast ? `${enemy.name} slain! ${celestialToast}` : `DEFEATED ${enemy.name}!`);
       }
+    }
+
+    if (
+      inCoopSplit &&
+      this.coopCallbacks?.onDistributeLoot &&
+      (coopOres.length > 0 || coopGems.length > 0 || essenceAmount > 0)
+    ) {
+      this.coopCallbacks.onDistributeLoot(
+        {
+          ores: coopOres,
+          gems: coopGems,
+          essences: essenceAmount,
+          gold: enemy.isBoss ? 120 + this.depth * 25 : 0,
+          gemFragments: 0,
+        },
+        enemy.isBoss ? `${enemy.name} (Boss)` : enemy.name,
+      );
     }
   }
 
@@ -5635,12 +6050,18 @@ export class GameEngine {
       this.renderCave(ctx);
     }
 
+    // Draw teammates in the same zone/depth
+    this.renderCoopPeers(ctx);
+
     // Draw player (unless hidden? Keep player idling on title screen in the smithy!)
     this.renderPlayer(ctx);
 
     // Draw combat projectiles & FX across ALL zones (fixes invisible star fragments in caves
     // and invisible thrown daggers / blink trails / lightning arcs in Space, Spaceship & Sanctum!)
     this.renderCombatFx(ctx);
+
+    // Draw live teammate forging popups & God Hit holy light beams
+    this.renderCoopForgePopups(ctx);
 
     // Draw particles
     for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
@@ -7961,6 +8382,138 @@ export class GameEngine {
       localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage quota errors
+    }
+  }
+
+  private updateCoopVisuals(dt: number): void {
+    for (const peer of this.remotePeers.values()) {
+      peer.x = lerpPvpValue(peer.x, peer.targetX, dt, 15);
+      peer.y = lerpPvpValue(peer.y, peer.targetY, dt, 15);
+    }
+    for (let i = this.forgePopups.length - 1; i >= 0; i--) {
+      this.forgePopups[i].life -= dt;
+      if (this.forgePopups[i].life <= 0) {
+        this.forgePopups.splice(i, 1);
+      }
+    }
+  }
+
+  private renderCoopPeers(ctx: CanvasRenderingContext2D): void {
+    if (this.remotePeers.size === 0) return;
+    for (const peer of this.remotePeers.values()) {
+      if (peer.zone !== this.zone) continue;
+      if (this.zone === 'cave' && peer.depth !== this.depth) continue;
+
+      const moving = Math.hypot(peer.targetX - peer.x, peer.targetY - peer.y) > 2;
+      const walkFrame: 0 | 1 = moving
+        ? Math.floor(peer.walkDist / 12) % 2 === 0
+          ? 0
+          : 1
+        : 0;
+      const sprite = getPlayerSprite(walkFrame, peer.armorColor, peer.armorAccent);
+
+      ctx.save();
+      ctx.translate(Math.round(peer.x), Math.round(peer.y));
+
+      // Subtle celestial / cosmic glimmer ring
+      if (peer.isCosmic || peer.isCelestial) {
+        const rad = peer.isCelestial ? 22 : 17;
+        const grad = ctx.createRadialGradient(0, 0, 3, 0, 0, rad);
+        grad.addColorStop(0, peer.isCelestial ? 'rgba(254,240,138,0.38)' : 'rgba(192,132,252,0.32)');
+        grad.addColorStop(1, 'rgba(56,189,248,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Ground shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(0, 10, 9, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sprite
+      ctx.save();
+      ctx.scale(peer.facing, 1);
+      if (peer.rollActive) ctx.globalAlpha = 0.65;
+      ctx.drawImage(sprite, -12, -16, 24, 24);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+
+      // Active weapon swing slash hint
+      if (peer.swingActive) {
+        ctx.strokeStyle = peer.weaponAccent;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, -2, 20, peer.swingAngle - 0.7, peer.swingAngle + 0.7);
+        ctx.stroke();
+      }
+
+      // Teammate nameplate
+      ctx.font = 'bold 6.5px Silkscreen, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(10,12,20,0.82)';
+      const tag = peer.isForging ? `${peer.name} [FORGING]` : peer.name;
+      const w = Math.max(28, ctx.measureText(tag).width + 6);
+      ctx.fillRect(-w / 2, -29, w, 10);
+      ctx.fillStyle = peer.isForging ? '#fde047' : '#7dd3fc';
+      ctx.fillText(tag, 0, -21.5);
+
+      // Compact HP bar
+      if (peer.maxHp > 0 && (peer.hp < peer.maxHp || this.zone !== 'surface')) {
+        const ratio = Math.max(0, Math.min(1, peer.hp / peer.maxHp));
+        ctx.fillStyle = 'rgba(15,23,42,0.85)';
+        ctx.fillRect(-12, -18.5, 24, 3);
+        ctx.fillStyle = ratio > 0.4 ? '#4ade80' : '#f87171';
+        ctx.fillRect(-12, -18.5, Math.round(24 * ratio), 3);
+      }
+
+      ctx.restore();
+    }
+  }
+
+  private renderCoopForgePopups(ctx: CanvasRenderingContext2D): void {
+    if (this.forgePopups.length === 0) return;
+    for (const pop of this.forgePopups) {
+      const progress = 1 - pop.life / pop.maxLife;
+      const alpha = Math.max(0, Math.min(1, (pop.life / pop.maxLife) * 1.45));
+
+      // Golden beam of holy light from the sky for God Hit!
+      if (pop.isGodHit) {
+        const beamW = (1 - progress * 0.4) * 34;
+        const grad = ctx.createLinearGradient(pop.x, pop.y - 260, pop.x, pop.y + 18);
+        grad.addColorStop(0, 'rgba(254, 249, 195, 0)');
+        grad.addColorStop(0.55, `rgba(253, 224, 71, ${(alpha * 0.42).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(255, 251, 235, ${(alpha * 0.72).toFixed(3)})`);
+        ctx.save();
+        ctx.fillStyle = grad;
+        ctx.fillRect(Math.round(pop.x - beamW / 2), Math.round(pop.y - 260), Math.round(beamW), 278);
+
+        // Bright core ray
+        ctx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.8).toFixed(3)})`;
+        ctx.fillRect(Math.round(pop.x - 3), Math.round(pop.y - 260), 6, 274);
+
+        // Soft halo ring at their anvil/feet
+        ctx.strokeStyle = `rgba(253, 224, 71, ${(alpha * 0.9).toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(pop.x, pop.y + 8, 12 + progress * 18, 5 + progress * 8, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Floating popup text above the forging friend
+      const ty = pop.y - 38 - progress * 24;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = pop.isGodHit ? 'bold 10px Silkscreen, monospace' : 'bold 8px Silkscreen, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#0b0a10';
+      ctx.fillText(pop.text, Math.round(pop.x) + 1, Math.round(ty) + 1);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, Math.round(pop.x), Math.round(ty));
+      ctx.restore();
     }
   }
 

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BackpackModal } from './components/BackpackModal';
+import { CoopModal } from './components/CoopModal';
+import { CoopVoteBar } from './components/CoopVoteBar';
 import { ForgeModal } from './components/ForgeModal';
 import { FurnaceModal } from './components/FurnaceModal';
 import { GameHud } from './components/GameHud';
@@ -14,7 +16,30 @@ import { SaveSlotsModal, type SaveSlotsModalMode } from './components/SaveSlotsM
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
+import { TradeModal } from './components/TradeModal';
 import { TutorialOverlay } from './components/TutorialOverlay';
+import {
+  castCoopVote,
+  createCoopVote,
+  createEmptyTradeOffer,
+  evaluateCoopVote,
+  splitLootAcrossTeam,
+  updateTradeOfferInSession,
+  validateTradeOffer,
+  type CoopForgeEventKind,
+  type CoopLootPool,
+  type CoopMemberSummary,
+  type CoopTradeSession,
+  type CoopVoteKind,
+  type CoopVoteState,
+  type TradeOffer,
+} from './game/coopLogic';
+import {
+  CoopNetworkClient,
+  type CoopConnectionStatus,
+  type CoopNetRole,
+  type CoopWireMessage,
+} from './game/coopNet';
 import {
   EMPTY_INVENTORY,
   STARTER_ARMOR,
@@ -159,6 +184,51 @@ export default function App() {
   pvpRoleRef.current = pvpRole;
   santaThemeRef.current = Boolean(hud.settings.santaTheme);
 
+  // Team Co-op state (max 4 players, serverless PeerJS star topology)
+  const [coopOpen, setCoopOpen] = useState(false);
+  const [coopRole, setCoopRole] = useState<CoopNetRole | null>(null);
+  const [coopStatus, setCoopStatus] = useState<CoopConnectionStatus>('idle');
+  const [coopStatusDetail, setCoopStatusDetail] = useState('');
+  const [coopRoomCode, setCoopRoomCode] = useState('');
+  const [coopSelfId, setCoopSelfId] = useState('local');
+  const [coopMembers, setCoopMembers] = useState<CoopMemberSummary[]>([]);
+  const [coopVote, setCoopVote] = useState<CoopVoteState | null>(null);
+  const [coopNowMs, setCoopNowMs] = useState(() => Date.now());
+  const [coopTrade, setCoopTrade] = useState<CoopTradeSession | null>(null);
+  const [coopTradePartnerName, setCoopTradePartnerName] = useState('Ally');
+
+  const coopNetRef = useRef<CoopNetworkClient | null>(null);
+  const coopRoleRef = useRef<CoopNetRole | null>(coopRole);
+  const coopSelfIdRef = useRef<string>(coopSelfId);
+  const coopMembersRef = useRef<CoopMemberSummary[]>(coopMembers);
+  const coopVoteRef = useRef<CoopVoteState | null>(coopVote);
+  const coopTradeRef = useRef<CoopTradeSession | null>(coopTrade);
+  const coopNameRef = useRef<string>(pvpPlayerName);
+  const coopRoomCodeRef = useRef<string>(coopRoomCode);
+  const coopSeenEventIdsRef = useRef<Set<string>>(new Set());
+
+  coopRoleRef.current = coopRole;
+  coopSelfIdRef.current = coopSelfId;
+  coopMembersRef.current = coopMembers;
+  coopVoteRef.current = coopVote;
+  coopTradeRef.current = coopTrade;
+  coopNameRef.current = pvpPlayerName;
+  coopRoomCodeRef.current = coopRoomCode;
+
+  const markEventSeen = (eventId: string): boolean => {
+    const set = coopSeenEventIdsRef.current;
+    if (set.has(eventId)) return true;
+    set.add(eventId);
+    if (set.size > 400) {
+      const oldest = set.values().next().value;
+      if (oldest) set.delete(oldest);
+    }
+    return false;
+  };
+
+  const makeEventId = (prefix: string): string =>
+    `${prefix}-${coopSelfIdRef.current || 'p'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
   useEffect(() => {
     const syncDevice = () => setIsTouchDevice(detectTouchMobileDevice());
     syncDevice();
@@ -190,8 +260,604 @@ export default function App() {
       engineRef.current = null;
       pvpNetRef.current?.cleanup();
       pvpNetRef.current = null;
+      coopNetRef.current?.cleanup();
+      coopNetRef.current = null;
     };
   }, []);
+
+  // Sync engine co-op state & callbacks whenever team membership changes
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setCoopTeamState(Math.max(1, coopMembers.length), coopSelfId, coopMembers);
+  }, [coopMembers, coopSelfId]);
+
+  const syncHostRoster = (nextMembers: CoopMemberSummary[]) => {
+    coopMembersRef.current = nextMembers;
+    setCoopMembers(nextMembers);
+    coopNetRef.current?.broadcast({
+      type: 'coop:roster',
+      members: nextMembers,
+      roomCode: coopRoomCodeRef.current,
+    });
+  };
+
+  const startCoopVoteAsHost = (
+    kind: CoopVoteKind,
+    targetDepth: number,
+    seed: number,
+    proposerId: string,
+    proposerName: string,
+  ) => {
+    const ids = coopMembersRef.current.map((m) => m.id);
+    if (ids.length <= 1) {
+      if (kind === 'descend') engineRef.current?.enterCaveCoop(targetDepth, seed);
+      else engineRef.current?.enterDungeonCoop(seed);
+      return;
+    }
+    const vote = createCoopVote({
+      id: makeEventId('vote'),
+      kind,
+      targetDepth,
+      seed,
+      proposerId,
+      proposerName,
+      memberIds: ids,
+      nowMs: Date.now(),
+    });
+    coopVoteRef.current = vote;
+    setCoopVote(vote);
+    coopNetRef.current?.broadcast({ type: 'coop:vote_sync', vote });
+  };
+
+  const applyCoopVoteDecisionAsHost = (
+    voteId: string,
+    memberId: string,
+    decision: 'agree' | 'decline',
+  ) => {
+    const cur = coopVoteRef.current;
+    if (!cur || cur.id !== voteId) return;
+    const next = castCoopVote(cur, memberId, decision);
+    const outcome = evaluateCoopVote(next, Date.now());
+    if (outcome === 'approved') {
+      const eventId = makeEventId('vexec');
+      coopVoteRef.current = null;
+      setCoopVote(null);
+      coopNetRef.current?.broadcast({ type: 'coop:vote_sync', vote: null });
+      coopNetRef.current?.broadcast({
+        type: 'coop:vote_exec',
+        eventId,
+        kind: next.kind,
+        targetDepth: next.targetDepth,
+        seed: next.seed,
+      });
+      if (!markEventSeen(eventId)) {
+        if (next.kind === 'descend') engineRef.current?.enterCaveCoop(next.targetDepth, next.seed);
+        else engineRef.current?.enterDungeonCoop(next.seed);
+      }
+      setCoopOpen(false);
+    } else if (outcome === 'declined' || outcome === 'expired') {
+      coopVoteRef.current = null;
+      setCoopVote(null);
+      coopNetRef.current?.broadcast({ type: 'coop:vote_sync', vote: null });
+    } else {
+      coopVoteRef.current = next;
+      setCoopVote(next);
+      coopNetRef.current?.broadcast({ type: 'coop:vote_sync', vote: next });
+    }
+  };
+
+  const ensureCoopNet = (): CoopNetworkClient => {
+    if (coopNetRef.current) return coopNetRef.current;
+    const client = new CoopNetworkClient({
+      onStatus: (status, detail) => {
+        setCoopStatus(status);
+        setCoopStatusDetail(detail ?? '');
+        if (client.roomCode) setCoopRoomCode(client.roomCode);
+        if (client.selfId) {
+          setCoopSelfId(client.selfId);
+          coopSelfIdRef.current = client.selfId;
+        }
+        if ((status === 'waiting' || status === 'connected') && client.role === 'host') {
+          const selfSummary = engineRef.current?.getLocalCoopMemberSummary(
+            client.selfId || 'host',
+            coopNameRef.current,
+            true,
+          );
+          if (selfSummary) {
+            const others = coopMembersRef.current.filter((m) => m.id !== selfSummary.id);
+            syncHostRoster([selfSummary, ...others]);
+          }
+        }
+        if (status === 'connected' && client.role === 'guest') {
+          const selfSummary = engineRef.current?.getLocalCoopMemberSummary(
+            client.selfId || 'guest',
+            coopNameRef.current,
+            false,
+          );
+          if (selfSummary) {
+            client.broadcast({ type: 'coop:hello', member: selfSummary });
+          }
+        }
+      },
+      onMessage: (msg: CoopWireMessage, fromPeerId: string) => {
+        const engine = engineRef.current;
+        if (msg.type === 'coop:hello') {
+          if (coopRoleRef.current === 'host') {
+            const selfSummary = engine?.getLocalCoopMemberSummary(
+              coopSelfIdRef.current || 'host',
+              coopNameRef.current,
+              true,
+            );
+            const others = coopMembersRef.current.filter(
+              (m) => m.id !== msg.member.id && m.id !== selfSummary?.id,
+            );
+            const next = selfSummary ? [selfSummary, ...others, msg.member] : [...others, msg.member];
+            syncHostRoster(next);
+          }
+        } else if (msg.type === 'coop:roster') {
+          coopMembersRef.current = msg.members;
+          setCoopMembers(msg.members);
+          if (msg.roomCode) setCoopRoomCode(msg.roomCode);
+        } else if (msg.type === 'coop:pose') {
+          const name = coopMembersRef.current.find((m) => m.id === msg.pose.id)?.name;
+          engine?.upsertRemotePeerPose(msg.pose, name);
+          // Keep roster summary fresh for zone/HP/forging indicator
+          setCoopMembers((prev) =>
+            prev.map((m) =>
+              m.id === msg.pose.id
+                ? {
+                    ...m,
+                    zone: msg.pose.zone,
+                    depth: msg.pose.depth,
+                    hp: msg.pose.hp,
+                    maxHp: msg.pose.maxHp,
+                    isForging: msg.pose.isForging,
+                  }
+                : m,
+            ),
+          );
+        } else if (msg.type === 'coop:forge') {
+          if (!markEventSeen(msg.event.eventId)) {
+            engine?.pushRemoteForgePopup(msg.event);
+          }
+        } else if (msg.type === 'coop:loot') {
+          if (coopRoleRef.current === 'host') {
+            client.broadcastExcept(msg, fromPeerId);
+          }
+          if (!markEventSeen(msg.eventId)) {
+            const myShare = msg.shares.find((s) => s.memberId === coopSelfIdRef.current);
+            if (myShare) {
+              engine?.grantCoopLoot(myShare, msg.sourceLabel);
+            }
+          }
+        } else if (msg.type === 'coop:vote_start') {
+          if (coopRoleRef.current === 'host') {
+            startCoopVoteAsHost(
+              msg.kind,
+              msg.targetDepth,
+              msg.seed,
+              msg.proposerId,
+              msg.proposerName,
+            );
+          }
+        } else if (msg.type === 'coop:vote_sync') {
+          coopVoteRef.current = msg.vote;
+          setCoopVote(msg.vote);
+        } else if (msg.type === 'coop:vote_cast') {
+          if (coopRoleRef.current === 'host') {
+            applyCoopVoteDecisionAsHost(msg.voteId, msg.memberId, msg.decision);
+          }
+        } else if (msg.type === 'coop:vote_exec') {
+          if (!markEventSeen(msg.eventId)) {
+            if (msg.kind === 'descend') engine?.enterCaveCoop(msg.targetDepth, msg.seed);
+            else engine?.enterDungeonCoop(msg.seed);
+            setCoopOpen(false);
+          }
+        } else if (msg.type === 'coop:trade_open') {
+          if (coopRoleRef.current === 'host' && msg.toId !== coopSelfIdRef.current) {
+            client.sendTo(msg.toId, msg);
+            return;
+          }
+          if (msg.toId === coopSelfIdRef.current) {
+            const session: CoopTradeSession = {
+              tradeId: msg.tradeId,
+              peerAId: msg.fromId,
+              peerBId: msg.toId,
+              offerA: createEmptyTradeOffer(),
+              offerB: createEmptyTradeOffer(),
+              readyA: false,
+              readyB: false,
+              confirmedA: false,
+              confirmedB: false,
+            };
+            coopTradeRef.current = session;
+            setCoopTrade(session);
+            setCoopTradePartnerName(msg.fromName);
+            setCoopOpen(false);
+          }
+        } else if (msg.type === 'coop:trade_offer') {
+          const cur = coopTradeRef.current;
+          if (!cur || cur.tradeId !== msg.tradeId) {
+            if (coopRoleRef.current === 'host') client.broadcastExcept(msg, fromPeerId);
+            return;
+          }
+          const side: 'A' | 'B' = cur.peerAId === msg.fromId ? 'A' : 'B';
+          const next = updateTradeOfferInSession(cur, side, msg.offer);
+          coopTradeRef.current = next;
+          setCoopTrade(next);
+        } else if (msg.type === 'coop:trade_ready') {
+          const cur = coopTradeRef.current;
+          if (!cur || cur.tradeId !== msg.tradeId) {
+            if (coopRoleRef.current === 'host') client.broadcastExcept(msg, fromPeerId);
+            return;
+          }
+          const next: CoopTradeSession =
+            cur.peerAId === msg.fromId
+              ? { ...cur, readyA: msg.ready, confirmedA: false, confirmedB: false }
+              : { ...cur, readyB: msg.ready, confirmedA: false, confirmedB: false };
+          coopTradeRef.current = next;
+          setCoopTrade(next);
+        } else if (msg.type === 'coop:trade_confirm') {
+          const cur = coopTradeRef.current;
+          if (!cur || cur.tradeId !== msg.tradeId) {
+            if (coopRoleRef.current === 'host') client.broadcastExcept(msg, fromPeerId);
+            return;
+          }
+          const next: CoopTradeSession =
+            cur.peerAId === msg.fromId
+              ? { ...cur, confirmedA: msg.confirmed }
+              : { ...cur, confirmedB: msg.confirmed };
+          coopTradeRef.current = next;
+          setCoopTrade(next);
+          if (next.confirmedA && next.confirmedB) {
+            const eventId = makeEventId('trcommit');
+            const commitMsg: CoopWireMessage = {
+              type: 'coop:trade_commit',
+              eventId,
+              session: next,
+            };
+            client.broadcast(commitMsg);
+            if (!markEventSeen(eventId)) {
+              const iAmA = next.peerAId === coopSelfIdRef.current;
+              const give = iAmA ? next.offerA : next.offerB;
+              const receive = iAmA ? next.offerB : next.offerA;
+              const inv = engine?.getTradeInventorySnapshot();
+              if (inv && validateTradeOffer(inv, give).ok) {
+                engine?.applyCoopTrade(give, receive);
+              }
+              coopTradeRef.current = null;
+              setCoopTrade(null);
+            }
+          }
+        } else if (msg.type === 'coop:trade_commit') {
+          if (coopRoleRef.current === 'host') client.broadcastExcept(msg, fromPeerId);
+          if (!markEventSeen(msg.eventId)) {
+            const iAmA = msg.session.peerAId === coopSelfIdRef.current;
+            const iAmB = msg.session.peerBId === coopSelfIdRef.current;
+            if (iAmA || iAmB) {
+              const give = iAmA ? msg.session.offerA : msg.session.offerB;
+              const receive = iAmA ? msg.session.offerB : msg.session.offerA;
+              const inv = engine?.getTradeInventorySnapshot();
+              if (inv && validateTradeOffer(inv, give).ok) {
+                engine?.applyCoopTrade(give, receive);
+              }
+              coopTradeRef.current = null;
+              setCoopTrade(null);
+            }
+          }
+        } else if (msg.type === 'coop:trade_cancel' || msg.type === 'coop:trade_decline') {
+          if (coopRoleRef.current === 'host') client.broadcastExcept(msg, fromPeerId);
+          if (coopTradeRef.current?.tradeId === msg.tradeId) {
+            coopTradeRef.current = null;
+            setCoopTrade(null);
+          }
+        } else if (msg.type === 'coop:leave') {
+          if (coopRoleRef.current === 'host') {
+            engine?.removeRemotePeer(msg.memberId);
+            const next = coopMembersRef.current.filter((m) => m.id !== msg.memberId);
+            syncHostRoster(next);
+          }
+        }
+      },
+      onPeerDisconnect: (peerId) => {
+        engineRef.current?.removeRemotePeer(peerId);
+        if (coopRoleRef.current === 'host') {
+          const next = coopMembersRef.current.filter((m) => m.id !== peerId);
+          syncHostRoster(next);
+        } else {
+          setCoopMembers([]);
+          setCoopVote(null);
+          setCoopTrade(null);
+        }
+      },
+    });
+    coopNetRef.current = client;
+    return client;
+  };
+
+  // Register engine co-op callbacks (loot multiplier/split + unanimous vote hooks)
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setCoopCallbacks({
+      onDistributeLoot: (pool: CoopLootPool, sourceLabel: string) => {
+        const ids = coopMembersRef.current.map((m) => m.id);
+        if (ids.length <= 1) return;
+        const shares = splitLootAcrossTeam(pool, ids);
+        const eventId = makeEventId('loot');
+        coopNetRef.current?.broadcast({
+          type: 'coop:loot',
+          eventId,
+          shares,
+          sourceLabel,
+        });
+        if (!markEventSeen(eventId)) {
+          const myShare = shares.find((s) => s.memberId === coopSelfIdRef.current);
+          if (myShare) {
+            engine.grantCoopLoot(myShare, sourceLabel);
+          }
+        }
+      },
+      onRequestVote: (kind: CoopVoteKind, targetDepth: number, seed: number) => {
+        const proposerId = coopSelfIdRef.current || 'local';
+        const proposerName = coopNameRef.current || 'Blacksmith';
+        if (coopRoleRef.current === 'host') {
+          startCoopVoteAsHost(kind, targetDepth, seed, proposerId, proposerName);
+        } else {
+          coopNetRef.current?.broadcast({
+            type: 'coop:vote_start',
+            kind,
+            targetDepth,
+            seed,
+            proposerId,
+            proposerName,
+          });
+        }
+      },
+    });
+    return () => {
+      engine.setCoopCallbacks(null);
+    };
+  }, []);
+
+  // Broadcast local position/state at ~20Hz via unreliable fast channel while in a team
+  useEffect(() => {
+    if (!coopRole) return;
+    const timer = window.setInterval(() => {
+      const engine = engineRef.current;
+      const net = coopNetRef.current;
+      const selfId = coopSelfIdRef.current;
+      if (!engine || !net || !selfId) return;
+      const pose = engine.getLocalCoopPoseSnapshot(selfId);
+      net.broadcastFast({ type: 'coop:pose', pose });
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [coopRole]);
+
+  // Vote countdown ticker
+  useEffect(() => {
+    if (!coopVote) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setCoopNowMs(now);
+      if (coopRoleRef.current === 'host' && coopVoteRef.current) {
+        const outcome = evaluateCoopVote(coopVoteRef.current, now);
+        if (outcome === 'expired') {
+          coopVoteRef.current = null;
+          setCoopVote(null);
+          coopNetRef.current?.broadcast({ type: 'coop:vote_sync', vote: null });
+        }
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [coopVote]);
+
+  const handleHostCoop = () => {
+    const net = ensureCoopNet();
+    setCoopRole('host');
+    net.host();
+  };
+
+  const handleJoinCoop = (code: string) => {
+    const net = ensureCoopNet();
+    setCoopRole('guest');
+    setCoopRoomCode(normalizeRoomCode(code));
+    net.join(code);
+  };
+
+  const handleLeaveCoop = () => {
+    const selfId = coopSelfIdRef.current;
+    if (coopNetRef.current && selfId) {
+      coopNetRef.current.broadcast({ type: 'coop:leave', memberId: selfId });
+    }
+    coopNetRef.current?.cleanup();
+    coopNetRef.current = null;
+    setCoopRole(null);
+    setCoopStatus('idle');
+    setCoopStatusDetail('');
+    setCoopRoomCode('');
+    setCoopMembers([]);
+    setCoopVote(null);
+    setCoopTrade(null);
+  };
+
+  const handleCoopEnterMines = () => {
+    const targetDepth = Math.max(1, hud.entryDepth ?? 1);
+    const seed = (Date.now() & 0xffffff) + targetDepth * 313;
+    if (coopMembersRef.current.length <= 1) {
+      engineRef.current?.enterCaveCoop(targetDepth, seed);
+      setCoopOpen(false);
+      return;
+    }
+    if (coopRoleRef.current === 'host') {
+      startCoopVoteAsHost(
+        'descend',
+        targetDepth,
+        seed,
+        coopSelfIdRef.current || 'host',
+        coopNameRef.current || 'Host',
+      );
+      setCoopOpen(false);
+    } else {
+      coopNetRef.current?.broadcast({
+        type: 'coop:vote_start',
+        kind: 'descend',
+        targetDepth,
+        seed,
+        proposerId: coopSelfIdRef.current || 'guest',
+        proposerName: coopNameRef.current || 'Ally',
+      });
+      setCoopOpen(false);
+    }
+  };
+
+  const handleCoopVoteDecision = (decision: 'agree' | 'decline') => {
+    const cur = coopVoteRef.current;
+    if (!cur) return;
+    if (coopRoleRef.current === 'host') {
+      applyCoopVoteDecisionAsHost(cur.id, coopSelfIdRef.current, decision);
+    } else {
+      coopNetRef.current?.broadcast({
+        type: 'coop:vote_cast',
+        voteId: cur.id,
+        memberId: coopSelfIdRef.current,
+        decision,
+      });
+    }
+  };
+
+  const handleStartCoopTrade = (target: CoopMemberSummary) => {
+    const selfId = coopSelfIdRef.current;
+    if (!selfId || target.id === selfId) return;
+    const tradeId = makeEventId('trade');
+    const session: CoopTradeSession = {
+      tradeId,
+      peerAId: selfId,
+      peerBId: target.id,
+      offerA: createEmptyTradeOffer(),
+      offerB: createEmptyTradeOffer(),
+      readyA: false,
+      readyB: false,
+      confirmedA: false,
+      confirmedB: false,
+    };
+    coopTradeRef.current = session;
+    setCoopTrade(session);
+    setCoopTradePartnerName(target.name);
+    setCoopOpen(false);
+    coopNetRef.current?.broadcast({
+      type: 'coop:trade_open',
+      tradeId,
+      fromId: selfId,
+      fromName: coopNameRef.current || 'Blacksmith',
+      toId: target.id,
+      toName: target.name,
+    });
+  };
+
+  const handleUpdateTradeOffer = (nextOffer: TradeOffer) => {
+    const cur = coopTradeRef.current;
+    if (!cur) return;
+    const side: 'A' | 'B' = cur.peerAId === coopSelfIdRef.current ? 'A' : 'B';
+    const next = updateTradeOfferInSession(cur, side, nextOffer);
+    coopTradeRef.current = next;
+    setCoopTrade(next);
+    coopNetRef.current?.broadcast({
+      type: 'coop:trade_offer',
+      tradeId: cur.tradeId,
+      fromId: coopSelfIdRef.current,
+      offer: nextOffer,
+    });
+  };
+
+  const handleToggleTradeReady = () => {
+    const cur = coopTradeRef.current;
+    if (!cur) return;
+    const isA = cur.peerAId === coopSelfIdRef.current;
+    const nextReady = !(isA ? cur.readyA : cur.readyB);
+    const next: CoopTradeSession = isA
+      ? { ...cur, readyA: nextReady, confirmedA: false, confirmedB: false }
+      : { ...cur, readyB: nextReady, confirmedA: false, confirmedB: false };
+    coopTradeRef.current = next;
+    setCoopTrade(next);
+    coopNetRef.current?.broadcast({
+      type: 'coop:trade_ready',
+      tradeId: cur.tradeId,
+      fromId: coopSelfIdRef.current,
+      ready: nextReady,
+    });
+  };
+
+  const handleConfirmTrade = () => {
+    const cur = coopTradeRef.current;
+    if (!cur) return;
+    const isA = cur.peerAId === coopSelfIdRef.current;
+    const next: CoopTradeSession = isA
+      ? { ...cur, confirmedA: true }
+      : { ...cur, confirmedB: true };
+    coopTradeRef.current = next;
+    setCoopTrade(next);
+    coopNetRef.current?.broadcast({
+      type: 'coop:trade_confirm',
+      tradeId: cur.tradeId,
+      fromId: coopSelfIdRef.current,
+      confirmed: true,
+    });
+    if (next.confirmedA && next.confirmedB) {
+      const eventId = makeEventId('trcommit');
+      coopNetRef.current?.broadcast({
+        type: 'coop:trade_commit',
+        eventId,
+        session: next,
+      });
+      if (!markEventSeen(eventId)) {
+        const give = isA ? next.offerA : next.offerB;
+        const receive = isA ? next.offerB : next.offerA;
+        const inv = engineRef.current?.getTradeInventorySnapshot();
+        if (inv && validateTradeOffer(inv, give).ok) {
+          engineRef.current?.applyCoopTrade(give, receive);
+        }
+        coopTradeRef.current = null;
+        setCoopTrade(null);
+      }
+    }
+  };
+
+  const handleCancelTrade = () => {
+    const cur = coopTradeRef.current;
+    if (cur) {
+      coopNetRef.current?.broadcast({
+        type: 'coop:trade_cancel',
+        tradeId: cur.tradeId,
+        reason: 'Cancelled by player',
+      });
+    }
+    coopTradeRef.current = null;
+    setCoopTrade(null);
+  };
+
+  const handleForgeEvent = (evt: {
+    kind: CoopForgeEventKind;
+    label: string;
+    color: string;
+  }) => {
+    if (!coopRoleRef.current || coopMembersRef.current.length <= 1) return;
+    const pose = engineRef.current?.getLocalCoopPoseSnapshot(coopSelfIdRef.current);
+    coopNetRef.current?.broadcast({
+      type: 'coop:forge',
+      event: {
+        eventId: makeEventId('forge'),
+        peerId: coopSelfIdRef.current,
+        peerName: coopNameRef.current || 'Blacksmith',
+        x: pose?.x ?? 0,
+        y: pose?.y ?? 0,
+        kind: evt.kind,
+        label: evt.label,
+        color: evt.color,
+      },
+    });
+  };
 
   const ensurePvpNet = (): PvpNetworkClient => {
     if (pvpNetRef.current) return pvpNetRef.current;
@@ -732,6 +1398,7 @@ export default function App() {
           onContinue={handleContinue}
           onNewGame={handleNewGame}
           onOpenPvp={handleOpenPvp}
+          onOpenCoop={() => setCoopOpen(true)}
           onOpenSaveSlots={() => setSaveSlotsModalMode('manage')}
           onOpenSettings={handleOpenSettings}
         />
@@ -750,6 +1417,8 @@ export default function App() {
           onOpenFurnace={handleOpenFurnace}
           onOpenGems={handleOpenGems}
           onOpenRaces={handleOpenRaces}
+          onOpenCoop={() => setCoopOpen(true)}
+          coopTeamSize={Math.max(1, coopMembers.length)}
           onOpenBackpack={() => handleOpenBackpack('inventory')}
           onOpenSettings={handleOpenSettings}
           onToggleMute={handleToggleMute}
@@ -847,6 +1516,7 @@ export default function App() {
           onSwitchToFurnace={handleOpenFurnace}
           onSwitchToGems={handleOpenGems}
           onOpenUpgrades={() => handleOpenBackpack('upgrades')}
+          onForgeEvent={handleForgeEvent}
           onClose={handleCloseForge}
         />
       )}
@@ -950,6 +1620,52 @@ export default function App() {
           onExit={handlePvpExit}
         />
       )}
+
+      <CoopModal
+        open={coopOpen}
+        playerName={pvpPlayerName}
+        onChangePlayerName={handleUpdatePvpName}
+        status={coopStatus}
+        statusDetail={coopStatusDetail}
+        roomCode={coopRoomCode}
+        role={coopRole}
+        selfId={coopSelfId}
+        members={coopMembers}
+        onHost={handleHostCoop}
+        onJoin={handleJoinCoop}
+        onLeave={handleLeaveCoop}
+        onEnterMinesTogether={handleCoopEnterMines}
+        onStartTrade={handleStartCoopTrade}
+        onClose={() => setCoopOpen(false)}
+      />
+
+      <TradeModal
+        open={Boolean(coopTrade)}
+        session={coopTrade}
+        selfId={coopSelfId}
+        partnerName={coopTradePartnerName}
+        inventory={
+          engineRef.current?.getTradeInventorySnapshot() ?? {
+            backpackGear: hud.backpackGear,
+            ores: hud.stash,
+            gems: hud.gems,
+            gold: hud.gold,
+            essences: hud.essences,
+            gemFragments: hud.gemFragments ?? 0,
+          }
+        }
+        onUpdateMyOffer={handleUpdateTradeOffer}
+        onToggleReady={handleToggleTradeReady}
+        onConfirm={handleConfirmTrade}
+        onCancel={handleCancelTrade}
+      />
+
+      <CoopVoteBar
+        vote={coopVote}
+        selfId={coopSelfId}
+        nowMs={coopNowMs}
+        onVote={handleCoopVoteDecision}
+      />
     </main>
   );
 }

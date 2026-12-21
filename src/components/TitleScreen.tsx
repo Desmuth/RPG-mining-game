@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderOpen, Settings, Swords } from 'lucide-react';
+import { FolderOpen, Settings, Swords, Users } from 'lucide-react';
 import { ForgeCrestSvg } from './PixelIcons';
 import { MAX_SAVE_SLOTS } from '../game/logic';
 
@@ -11,6 +11,7 @@ interface TitleScreenProps {
   onContinue: () => void;
   onNewGame: () => void;
   onOpenPvp: () => void;
+  onOpenCoop: () => void;
   onOpenSaveSlots: () => void;
   onOpenSettings: () => void;
 }
@@ -23,6 +24,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onContinue,
   onNewGame,
   onOpenPvp,
+  onOpenCoop,
   onOpenSaveSlots,
   onOpenSettings,
 }) => {
@@ -90,6 +92,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             >
               <Swords className="w-4 h-4" />
               <span>1v1 Battle</span>
+            </button>
+            <button
+              type="button"
+              data-testid="title-coop-btn"
+              onClick={onOpenCoop}
+              className="px-4 py-3 font-pixel text-xs bg-[#0c2d48]/92 hover:bg-[#14436b] text-[#7dd3fc] border-2 border-[#38bdf8]/75 shadow-lg transition-colors cursor-pointer flex items-center gap-2 whitespace-nowrap"
+            >
+              <Users className="w-4 h-4" />
+              <span>Team Co-op</span>
             </button>
             <button
               type="button"

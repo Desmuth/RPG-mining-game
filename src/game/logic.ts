@@ -2780,7 +2780,16 @@ export interface GeneratedCave {
   enemies: Enemy[];
 }
 
-export function generateCaveFloor(depth: number, seed: number): GeneratedCave {
+export function getSparklingOreChance(luckBonus = 0): number {
+  const safeLuck = Math.max(0, Number.isFinite(luckBonus) ? luckBonus : 0);
+  return Math.min(0.35, SPARKLING_ORE_CHANCE * (1 + safeLuck));
+}
+
+export function generateCaveFloor(
+  depth: number,
+  seed: number,
+  luckBonus = 0,
+): GeneratedCave {
   const width = 58;
   const height = 44;
   const tiles = new Uint8Array(width * height);
@@ -3095,7 +3104,7 @@ export function generateCaveFloor(depth: number, seed: number): GeneratedCave {
       }
 
       const depthRatio = maxDist > 0 ? spot.d / maxDist : 0.5;
-      const sparkling = rng() < SPARKLING_ORE_CHANCE;
+      const sparkling = rng() < getSparklingOreChance(luckBonus);
       const loot = buildRockLoot(depthRatio, sparkling);
       const gemChance = sparkling ? SPARKLING_ORE_GEM_CHANCE : getRockGemDropChance(depth);
       const gemDrop: GemType | null =

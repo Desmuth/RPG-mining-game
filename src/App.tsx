@@ -37,6 +37,7 @@ import {
   type PvpWireMessage,
 } from './game/pvpNet';
 import type { RaceId } from './game/races';
+import type { CharUpgradeStat } from './game/upgrades';
 import type {
   CrucibleIngredient,
   ForgedAlloy,
@@ -198,8 +199,8 @@ export default function App() {
       onStatus: (status, detail) => {
         setPvpStatus(status);
         setPvpStatusDetail(detail ?? '');
-        if (status === 'waiting' && detail) {
-          setPvpRoomCode(detail);
+        if (status === 'waiting' && client.roomCode) {
+          setPvpRoomCode(client.roomCode);
         }
         if (status === 'connected') {
           if (client.roomCode) setPvpRoomCode(client.roomCode);
@@ -479,10 +480,22 @@ export default function App() {
       ok: true,
       race: res.race,
       isNew: res.isNew,
+      refund: res.refund,
       message: res.isNew
         ? `Unlocked ${res.race.name}!`
-        : `Rolled ${res.race.name} (already owned).`,
+        : `Duplicate ${res.race.name} — refunded +${res.refund} Ess!`,
     };
+  };
+
+  const handleSellGem = (gemId: string) => {
+    const res = engineRef.current?.sellGem(gemId);
+    if (res?.ok) setHasSave(true);
+  };
+
+  const handleUpgradeCharStat = (stat: CharUpgradeStat) => {
+    if (engineRef.current?.upgradeCharStat(stat)) {
+      setHasSave(true);
+    }
   };
 
   const handleToggleEquipRace = (raceId: RaceId) => {
@@ -793,6 +806,8 @@ export default function App() {
           onEvolveBagGem={handleEvolveBagGem}
           onEvolveWeaponGem={handleEvolveWeaponGem}
           onFuseGem={handleFuseGem}
+          onSellGem={handleSellGem}
+          onUpgradeCharStat={handleUpgradeCharStat}
           onSwitchToAnvil={handleOpenForge}
           onClose={handleCloseGems}
         />

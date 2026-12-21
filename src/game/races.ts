@@ -71,6 +71,19 @@ export interface AggregatedRaceBonuses {
 export const RACE_ROLL_COST = 50; // 50 Monster Essences per roll
 export const MAX_EQUIPPED_RACES = 3;
 
+export const RACE_DUPLICATE_REFUNDS: Record<RaceRarity, number> = {
+  common: 10,
+  uncommon: 20,
+  rare: 50,
+  epic: 75,
+  legendary: 200,
+  mythic: 500,
+};
+
+export function getDuplicateRaceRefund(rarity: RaceRarity): number {
+  return RACE_DUPLICATE_REFUNDS[rarity] ?? 10;
+}
+
 export const RACE_RARITY_META: Record<
   RaceRarity,
   { label: string; weight: number; color: string; bg: string; border: string; rank: number }
@@ -353,13 +366,35 @@ export function normalizeRaceState(
   return { ownedRaces, equippedRaces: Array.from(equippedSet) };
 }
 
-export function rollRace(rng: () => number = Math.random): RaceDef {
+export function getRaceTierWeights(luckBonus = 0): Record<RaceRarity, number> {
+  const safeLuck = Math.max(0, Number.isFinite(luckBonus) ? luckBonus : 0);
+  // Higher luck increases rare/epic/legendary/mythic odds while keeping common possible
+  const luckScale: Record<RaceRarity, number> = {
+    common: 1,
+    uncommon: 1 + safeLuck * 0.25,
+    rare: 1 + safeLuck * 0.6,
+    epic: 1 + safeLuck * 0.9,
+    legendary: 1 + safeLuck * 1.35,
+    mythic: 1 + safeLuck * 1.8,
+  };
+  return {
+    common: RACE_RARITY_META.common.weight * luckScale.common,
+    uncommon: RACE_RARITY_META.uncommon.weight * luckScale.uncommon,
+    rare: RACE_RARITY_META.rare.weight * luckScale.rare,
+    epic: RACE_RARITY_META.epic.weight * luckScale.epic,
+    legendary: RACE_RARITY_META.legendary.weight * luckScale.legendary,
+    mythic: RACE_RARITY_META.mythic.weight * luckScale.mythic,
+  };
+}
+
+export function rollRace(rng: () => number = Math.random, luckBonus = 0): RaceDef {
   const tiers: RaceRarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic'];
-  const totalW = tiers.reduce((sum, t) => sum + RACE_RARITY_META[t].weight, 0);
+  const weights = getRaceTierWeights(luckBonus);
+  const totalW = tiers.reduce((sum, t) => sum + weights[t], 0);
   let roll = rng() * totalW;
   let pickedTier: RaceRarity = 'common';
   for (const t of tiers) {
-    roll -= RACE_RARITY_META[t].weight;
+    roll -= weights[t];
     if (roll <= 0) {
       pickedTier = t;
       break;

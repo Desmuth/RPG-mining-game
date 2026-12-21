@@ -7,6 +7,8 @@ import {
   RACE_RARITY_META,
   RACE_ROLL_COST,
   computeRaceBonuses,
+  getDuplicateRaceRefund,
+  getRaceTierWeights,
   type RaceDef,
   type RaceId,
   type RaceRarity,
@@ -16,17 +18,17 @@ import { EssenceOrbIcon } from './PixelIcons';
 
 interface RaceModalProps {
   hud: HudSnapshot;
-  onRollRace: () => { ok: boolean; race?: RaceDef; isNew?: boolean; message: string };
+  onRollRace: () => { ok: boolean; race?: RaceDef; isNew?: boolean; refund?: number; message: string };
   onToggleEquipRace: (raceId: RaceId) => { ok: boolean; message: string };
   onClose: () => void;
 }
 
 const TIER_ORDER: RaceRarity[] = ['mythic', 'legendary', 'epic', 'rare', 'uncommon', 'common'];
 
-const TOTAL_WEIGHT = TIER_ORDER.reduce((sum, t) => sum + RACE_RARITY_META[t].weight, 0);
-
-function formatChance(rarity: RaceRarity): string {
-  const pct = (RACE_RARITY_META[rarity].weight / TOTAL_WEIGHT) * 100;
+function formatChance(rarity: RaceRarity, luckBonus = 0): string {
+  const weights = getRaceTierWeights(luckBonus);
+  const totalW = TIER_ORDER.reduce((sum, t) => sum + weights[t], 0);
+  const pct = (weights[rarity] / totalW) * 100;
   return pct < 1 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
 }
 
@@ -37,8 +39,9 @@ export const RaceModal: React.FC<RaceModalProps> = ({
   onClose,
 }) => {
   const [filter, setFilter] = useState<'all' | RaceRarity>('all');
-  const [lastRoll, setLastRoll] = useState<{ race: RaceDef; isNew: boolean } | null>(null);
+  const [lastRoll, setLastRoll] = useState<{ race: RaceDef; isNew: boolean; refund: number } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const luckBonus = hud.luckBonus ?? 0;
 
   const ownedRaces = hud.ownedRaces ?? ['human'];
   const equippedRaces = hud.equippedRaces ?? ['human'];
@@ -81,7 +84,7 @@ export const RaceModal: React.FC<RaceModalProps> = ({
     const res = onRollRace();
     setFeedback(res.message);
     if (res.ok && res.race) {
-      setLastRoll({ race: res.race, isNew: Boolean(res.isNew) });
+      setLastRoll({ race: res.race, isNew: Boolean(res.isNew), refund: res.refund ?? 0 });
     }
   };
 
@@ -228,7 +231,11 @@ export const RaceModal: React.FC<RaceModalProps> = ({
                     borderColor: RACE_RARITY_META[lastRoll.race.rarity].border,
                   }}
                 >
-                  {lastRoll.isNew ? 'NEW · ' : ''}
+                  {lastRoll.isNew
+                    ? 'NEW · '
+                    : lastRoll.refund > 0
+                      ? `DUPE +${lastRoll.refund} ESS · `
+                      : ''}
                   {RACE_RARITY_META[lastRoll.race.rarity].label}
                 </span>
               )}
@@ -238,9 +245,9 @@ export const RaceModal: React.FC<RaceModalProps> = ({
                   : feedback}
               </span>
             </div>
-            {lastRoll && feedback && feedback !== '' && (
-              <span className="text-[11px] text-[#d6cec4] shrink-0 hidden sm:inline">
-                {feedback}
+            {luckBonus > 0 && (
+              <span className="font-mono-num text-[10px] px-1.5 py-0.5 border border-[#facc15]/60 bg-[#422006] text-[#fef08a] shrink-0">
+                +{Math.round(luckBonus * 100)}% Luck
               </span>
             )}
           </div>
@@ -274,7 +281,7 @@ export const RaceModal: React.FC<RaceModalProps> = ({
                   color: active ? meta.color : '#b9afa5',
                 }}
               >
-                {meta.label} ({formatChance(tier)})
+                {meta.label} ({formatChance(tier, luckBonus)})
               </button>
             );
           })}
@@ -288,7 +295,7 @@ export const RaceModal: React.FC<RaceModalProps> = ({
             return (
               <section key={tier}>
                 <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span
                       className="font-pixel text-xs uppercase tracking-wider"
                       style={{ color: meta.color }}
@@ -296,7 +303,7 @@ export const RaceModal: React.FC<RaceModalProps> = ({
                       {meta.label}
                     </span>
                     <span className="font-mono-num text-[11px] text-[#9c9188]">
-                      {ids.length} {ids.length === 1 ? 'race' : 'races'} · {formatChance(tier)} roll
+                      {ids.length} {ids.length === 1 ? 'race' : 'races'} · {formatChance(tier, luckBonus)} roll · Dupe +{getDuplicateRaceRefund(tier)} Ess
                     </span>
                   </div>
                 </div>

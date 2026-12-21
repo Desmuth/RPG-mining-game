@@ -378,17 +378,35 @@ export const PvpModal: React.FC<PvpModalProps> = ({
 
             {/* Status & Start Duel */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div className="text-xs text-[#d6cec4]">
-                {status === 'waiting' && `Share code "${roomCode}" with a friend to connect.`}
-                {status === 'creating' && 'Opening PeerJS room...'}
-                {status === 'connecting' && statusDetail}
+              <div
+                data-testid="pvp-connection-status"
+                className="text-xs text-[#d6cec4] flex items-center gap-2"
+              >
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    status === 'connected'
+                      ? 'bg-[#4ade80]'
+                      : status === 'waiting'
+                        ? 'bg-[#facc15] animate-pulse'
+                        : 'bg-[#38bdf8] animate-pulse'
+                  }`}
+                />
+                {status === 'waiting' && (
+                  <span>{statusDetail || `Waiting for opponent... Share code "${roomCode}".`}</span>
+                )}
+                {status === 'creating' && (
+                  <span>{statusDetail || 'Connecting to signaling server...'}</span>
+                )}
+                {status === 'connecting' && (
+                  <span>{statusDetail || 'Opening peer-to-peer connection...'}</span>
+                )}
                 {status === 'connected' && !startCheck.ok && (
                   <span className="text-[#fca5a5]">{startCheck.reason}</span>
                 )}
                 {status === 'connected' && startCheck.ok && (
                   <span className="text-[#86efac]">
                     {role === 'host'
-                      ? 'Both fighters ready! Press Start Duel.'
+                      ? 'Connected! Both fighters ready — press Start Duel.'
                       : 'Connected! Waiting for Host to start the duel.'}
                   </span>
                 )}
@@ -421,8 +439,12 @@ export const PvpModal: React.FC<PvpModalProps> = ({
 
         {/* Error / Disconnect Feedback */}
         {(status === 'error' || status === 'disconnected') && statusDetail && (
-          <div className="mt-4 px-3.5 py-2.5 bg-[#450a0a]/80 border border-[#ef4444]/70 text-xs text-[#fecaca]">
-            {statusDetail}
+          <div
+            data-testid="pvp-error-banner"
+            className="mt-4 px-3.5 py-2.5 bg-[#450a0a]/80 border border-[#ef4444]/70 text-xs text-[#fecaca] flex items-center gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-[#f87171] shrink-0" />
+            <span>{statusDetail}</span>
           </div>
         )}
       </div>

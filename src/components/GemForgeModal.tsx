@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { Hammer, Lock, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Hammer, Lock, Sparkles, X, ArrowUpCircle } from 'lucide-react';
 import { GEMS, GEM_ORDER, MAX_GEM_LEVEL } from '../game/data';
 import {
   GEM_EVOLVE_COST,
@@ -13,6 +13,14 @@ import {
   getGemUpgradeCost,
   isGemSystemUnlocked,
 } from '../game/logic';
+import {
+  CHAR_UPGRADES,
+  CHAR_UPGRADE_ORDER,
+  createDefaultCharUpgrades,
+  getCharUpgradeCost,
+  getGemSellReward,
+  type CharUpgradeStat,
+} from '../game/upgrades';
 import type { HudSnapshot } from '../game/types';
 import { ElementGemIcon, EssenceOrbIcon, SwordIcon } from './PixelIcons';
 
@@ -23,6 +31,8 @@ interface GemForgeModalProps {
   onUpgradeWeaponGem: () => void;
   onEvolveWeaponGem: () => void;
   onFuseGem: (gemId: string) => void;
+  onSellGem: (gemId: string) => void;
+  onUpgradeCharStat: (stat: CharUpgradeStat) => void;
   onSwitchToAnvil: () => void;
   onClose: () => void;
 }
@@ -34,9 +44,14 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
   onUpgradeWeaponGem,
   onEvolveWeaponGem,
   onFuseGem,
+  onSellGem,
+  onUpgradeCharStat,
   onSwitchToAnvil,
   onClose,
 }) => {
+  const [rightTab, setRightTab] = useState<'bag' | 'upgrades'>('bag');
+  const gemFragments = hud.gemFragments ?? 0;
+  const charUpgrades = hud.charUpgrades ?? createDefaultCharUpgrades();
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
@@ -138,24 +153,46 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
         <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Left Column: Equipped Weapon + Elemental Reference */}
           <div className="lg:col-span-5 flex flex-col gap-3">
-            {/* Essence Counter */}
-            <div className="hearth-slot p-3.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <EssenceOrbIcon className="w-5 h-5 shrink-0" />
-                <div>
-                  <div className="text-[11px] uppercase tracking-wider text-[#c084fc] font-pixel">
-                    Monster Essences
-                  </div>
-                  <div className="text-xs text-[#b9afa5]">
-                    Rarely dropped by monsters &amp; bosses
+            {/* Essence & Gem Fragment Counters */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="hearth-slot p-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <EssenceOrbIcon className="w-5 h-5 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[#c084fc] font-pixel truncate">
+                      Essences
+                    </div>
+                    <div className="text-[10px] text-[#b9afa5] truncate">
+                      Drops &amp; gem sales
+                    </div>
                   </div>
                 </div>
+                <div
+                  data-testid="gem-essence-count"
+                  className="font-mono-num text-lg font-bold text-[#f5d0fe] shrink-0"
+                >
+                  {hud.essences}
+                </div>
               </div>
-              <div
-                data-testid="gem-essence-count"
-                className="font-mono-num text-xl font-bold text-[#f5d0fe]"
-              >
-                {hud.essences}
+
+              <div className="hearth-slot p-3 flex items-center justify-between gap-2 border-[#38bdf8]/50">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ElementGemIcon color="#38bdf8" highlight="#e0f2fe" className="w-5 h-5 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[#7dd3fc] font-pixel truncate">
+                      Fragments
+                    </div>
+                    <div className="text-[10px] text-[#b9afa5] truncate">
+                      Stat upgrades
+                    </div>
+                  </div>
+                </div>
+                <div
+                  data-testid="gem-fragment-count"
+                  className="font-mono-num text-lg font-bold text-[#bae6fd] shrink-0"
+                >
+                  {gemFragments}
+                </div>
               </div>
             </div>
 
@@ -316,18 +353,109 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Gem Bag */}
+          {/* Right Column: Gem Bag & Character Stat Upgrades */}
           <div className="lg:col-span-7 hearth-slot p-3.5 flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-pixel text-[11px] uppercase tracking-wider text-[#e9d5ff]">
-                Gem Bag ({hud.gems.length})
-              </span>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="gem-tab-bag"
+                  onClick={() => setRightTab('bag')}
+                  className={`px-3 py-1.5 font-pixel text-[11px] border cursor-pointer ${
+                    rightTab === 'bag'
+                      ? 'border-[#e9d5ff] bg-[#3b1b54] text-[#faf5ff]'
+                      : 'border-[#4d3f39] bg-[#18121b] text-[#b9afa5] hover:border-[#78716c]'
+                  }`}
+                >
+                  Gem Bag ({hud.gems.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="gem-tab-upgrades"
+                  onClick={() => setRightTab('upgrades')}
+                  className={`px-3 py-1.5 font-pixel text-[11px] border cursor-pointer flex items-center gap-1.5 ${
+                    rightTab === 'upgrades'
+                      ? 'border-[#7dd3fc] bg-[#0c2d48] text-[#e0f2fe]'
+                      : 'border-[#4d3f39] bg-[#18121b] text-[#b9afa5] hover:border-[#78716c]'
+                  }`}
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  <span>Char Upgrades</span>
+                </button>
+              </div>
               <span className="text-[11px] text-[#9c9188]">
-                Merge 2 identical gems + Ess · Equipping new sword keeps old gem
+                {rightTab === 'bag'
+                  ? 'Sell spare gems for Essences & Gem Fragments'
+                  : `Spend Gem Fragments (${gemFragments} available)`}
               </span>
             </div>
 
-            {hud.gems.length === 0 ? (
+            {rightTab === 'upgrades' ? (
+              <div
+                data-testid="char-upgrades-panel"
+                className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[54vh] overflow-y-auto pr-1"
+              >
+                {CHAR_UPGRADE_ORDER.map((statId) => {
+                  const def = CHAR_UPGRADES[statId];
+                  const lv = charUpgrades[statId] ?? 0;
+                  const maxed = lv >= def.maxLevel;
+                  const cost = getCharUpgradeCost(statId, lv);
+                  const canBuy = !maxed && gemFragments >= cost;
+                  const pct = Math.min(100, (lv / def.maxLevel) * 100);
+                  return (
+                    <div
+                      key={statId}
+                      data-testid={`char-upgrade-${statId}`}
+                      className="p-3 border border-[#4d3f39] bg-[#17121b] flex flex-col justify-between gap-2.5"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className="font-pixel text-xs font-bold"
+                            style={{ color: def.color }}
+                          >
+                            {def.label}
+                          </span>
+                          <span className="font-mono-num text-[11px] text-[#fde68a]">
+                            Lv.{lv}/{def.maxLevel}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-[#0f0b12] border border-[#3a302c] mt-1.5 overflow-hidden">
+                          <div
+                            className="h-full transition-all duration-200"
+                            style={{ width: `${pct}%`, backgroundColor: def.accent }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-[#d6cec4] mt-1.5 leading-snug">
+                          {def.description}
+                        </p>
+                        <div
+                          className="font-mono-num text-[10px] mt-1"
+                          style={{ color: def.color }}
+                        >
+                          {def.perLevelLabel}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`char-upgrade-btn-${statId}`}
+                        disabled={!canBuy}
+                        onClick={() => onUpgradeCharStat(statId)}
+                        className={`w-full py-1.5 font-pixel text-[10px] border transition-colors ${
+                          maxed
+                            ? 'border-[#facc15]/50 bg-[#2d220a] text-[#fde047] cursor-default'
+                            : canBuy
+                              ? 'border-[#7dd3fc] bg-[#0369a1] hover:bg-[#0284c7] text-[#f0f9ff] cursor-pointer'
+                              : 'border-[#3a302c] bg-[#140f17] text-[#78716c] cursor-not-allowed'
+                        }`}
+                      >
+                        {maxed ? 'MAXED' : `Upgrade · ${cost} Frags`}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : hud.gems.length === 0 ? (
               <div
                 data-testid="gem-bag-empty"
                 className="flex-1 min-h-[220px] flex flex-col items-center justify-center text-center p-6 border border-dashed border-[#3a302c] bg-[#141016]"
@@ -335,7 +463,7 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                 <p className="font-pixel text-xs text-[#d6cec4]">No Loose Gems in Chest</p>
                 <p className="text-xs text-[#8f857c] mt-2 max-w-sm leading-relaxed">
                   Defeat Cave Bosses (guaranteed gem on your first clear of each boss floor!) and
-                  crack deep ore rocks to collect Lv.1 Ruby, Sapphire, Emerald, and Topaz gems.
+                  crack deep ore rocks to collect gems to fuse or sell for Essences &amp; Fragments.
                 </p>
               </div>
             ) : (
@@ -349,6 +477,7 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                   const displayName = getGemDisplayName(gem);
                   const dmg = getGemElementalDamage(gem);
                   const cost = getGemUpgradeCost(gem.level);
+                  const sellReward = getGemSellReward(gem);
                   const sameTierCount = !isEvolved
                     ? countMatchingGemsInBag(hud.gems, gem.type, gem.level)
                     : 1;
@@ -393,66 +522,78 @@ export const GemForgeModal: React.FC<GemForgeModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-end gap-2 flex-wrap">
-                        {isEvolved ? (
-                          <span
-                            data-testid={`gem-evolved-badge-${gem.id}`}
-                            className="px-2.5 py-1.5 text-[10px] font-pixel text-[#fef08a] border border-[#facc15]/60 bg-[#2d220a]"
-                          >
-                            EVOLVED
-                          </span>
-                        ) : isMax ? (
-                          <button
-                            type="button"
-                            data-testid={`evolve-gem-${gem.id}`}
-                            disabled={!canEvolve}
-                            onClick={() => onEvolveBagGem(gem.id)}
-                            className={`px-3 py-1.5 font-pixel text-[10px] font-bold border transition-colors ${
-                              canEvolve
-                                ? 'bg-[#b45309] hover:bg-[#d97706] text-[#fef9c3] border-[#fef08a] cursor-pointer'
-                                : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
-                            }`}
-                          >
-                            {!gemsUnlocked
-                              ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
-                              : `Evolve (${GEM_EVOLVE_COST} Ess)`}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            data-testid={`upgrade-gem-${gem.id}`}
-                            disabled={!canLevel}
-                            onClick={() => onUpgradeBagGem(gem.id)}
-                            className={`px-3 py-1.5 font-pixel text-[10px] border transition-colors ${
-                              canLevel
-                                ? 'bg-[#7e22ce] hover:bg-[#9333ea] text-[#faf5ff] border-[#e9d5ff] cursor-pointer'
-                                : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
-                            }`}
-                          >
-                            {!gemsUnlocked
-                              ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
-                              : sameTierCount < 2
-                                ? `Need 2× Lv.${gem.level} (${sameTierCount}/2) + ${cost} Ess`
-                                : `Merge 2 → Lv.${gem.level + 1} (${cost} Ess)`}
-                          </button>
-                        )}
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
                         <button
                           type="button"
-                          data-testid={`fuse-gem-${gem.id}`}
-                          disabled={!gemsUnlocked}
-                          onClick={() => onFuseGem(gem.id)}
-                          className={`px-3 py-1.5 font-pixel text-[10px] font-bold border ${
-                            gemsUnlocked
-                              ? 'bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] border-[#fef3c7] cursor-pointer'
-                              : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
-                          }`}
+                          data-testid={`sell-gem-${gem.id}`}
+                          onClick={() => onSellGem(gem.id)}
+                          title={`Sell ${displayName} for ${sellReward.essences} Essences and ${sellReward.fragments} Gem Fragments`}
+                          className="px-2.5 py-1.5 font-pixel text-[10px] border border-[#38bdf8]/70 bg-[#0c2233] hover:bg-[#0e324d] text-[#bae6fd] cursor-pointer"
                         >
-                          {!gemsUnlocked
-                            ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
-                            : infused
-                              ? 'Swap onto Sword'
-                              : 'Fuse onto Sword'}
+                          Sell (+{sellReward.essences} Ess · +{sellReward.fragments} Frag)
                         </button>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {isEvolved ? (
+                            <span
+                              data-testid={`gem-evolved-badge-${gem.id}`}
+                              className="px-2.5 py-1.5 text-[10px] font-pixel text-[#fef08a] border border-[#facc15]/60 bg-[#2d220a]"
+                            >
+                              EVOLVED
+                            </span>
+                          ) : isMax ? (
+                            <button
+                              type="button"
+                              data-testid={`evolve-gem-${gem.id}`}
+                              disabled={!canEvolve}
+                              onClick={() => onEvolveBagGem(gem.id)}
+                              className={`px-3 py-1.5 font-pixel text-[10px] font-bold border transition-colors ${
+                                canEvolve
+                                  ? 'bg-[#b45309] hover:bg-[#d97706] text-[#fef9c3] border-[#fef08a] cursor-pointer'
+                                  : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
+                              }`}
+                            >
+                              {!gemsUnlocked
+                                ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
+                                : `Evolve (${GEM_EVOLVE_COST} Ess)`}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid={`upgrade-gem-${gem.id}`}
+                              disabled={!canLevel}
+                              onClick={() => onUpgradeBagGem(gem.id)}
+                              className={`px-3 py-1.5 font-pixel text-[10px] border transition-colors ${
+                                canLevel
+                                  ? 'bg-[#7e22ce] hover:bg-[#9333ea] text-[#faf5ff] border-[#e9d5ff] cursor-pointer'
+                                  : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
+                              }`}
+                            >
+                              {!gemsUnlocked
+                                ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
+                                : sameTierCount < 2
+                                  ? `Need 2× Lv.${gem.level} (${sameTierCount}/2) + ${cost} Ess`
+                                  : `Merge 2 → Lv.${gem.level + 1} (${cost} Ess)`}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid={`fuse-gem-${gem.id}`}
+                            disabled={!gemsUnlocked}
+                            onClick={() => onFuseGem(gem.id)}
+                            className={`px-3 py-1.5 font-pixel text-[10px] font-bold border ${
+                              gemsUnlocked
+                                ? 'bg-[#d97706] hover:bg-[#f59e0b] text-[#140e0a] border-[#fef3c7] cursor-pointer'
+                                : 'bg-[#151018] text-[#6c625b] border-[#322928] cursor-not-allowed'
+                            }`}
+                          >
+                            {!gemsUnlocked
+                              ? `Locked · D${GEM_SYSTEM_UNLOCK_DEPTH}`
+                              : infused
+                                ? 'Swap onto Sword'
+                                : 'Fuse onto Sword'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );

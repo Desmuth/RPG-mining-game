@@ -1199,3 +1199,101 @@ export function stepPvpSimulation(
     }
   }
 }
+
+/** Smoothly interpolates a numeric coordinate using exponential frame-rate independent smoothing. */
+export function lerpPvpValue(current: number, target: number, dt: number, speed = 16): number {
+  const safeDt = Math.min(0.1, Math.max(0, dt));
+  const factor = 1 - Math.exp(-speed * safeDt);
+  return current + (target - current) * factor;
+}
+
+/**
+ * Predicts the Guest's own movement, dodge-roll, dash, and melee swing animations immediately
+ * at 60 FPS so controls feel instantaneous regardless of network latency.
+ * Does NOT apply authoritative damage, HP, round wins, or enemy statuses.
+ */
+export function predictPvpLocalFighter(
+  f: PvpFighterState,
+  loadout: PvpLoadout,
+  input: PvpInputState,
+  dt: number,
+  phase: PvpMatchState['phase'],
+): void {
+  const safeDt = Math.min(0.05, Math.max(0, dt));
+  if (f.hurtFlashTimer > 0) f.hurtFlashTimer = Math.max(0, f.hurtFlashTimer - safeDt);
+  if (f.invulnTimer > 0) f.invulnTimer = Math.max(0, f.invulnTimer - safeDt);
+  if (f.rollCooldown > 0) f.rollCooldown = Math.max(0, f.rollCooldown - safeDt);
+  if (f.abilityCooldown > 0) f.abilityCooldown = Math.max(0, f.abilityCooldown - safeDt);
+  if (f.swingCooldown > 0) f.swingCooldown = Math.max(0, f.swingCooldown - safeDt);
+  if (f.swingTimer > 0) f.swingTimer = Math.max(0, f.swingTimer - safeDt);
+  if (f.spinTimer > 0) f.spinTimer = Math.max(0, f.spinTimer - safeDt);
+
+  if (phase !== 'fighting') {
+    f.vx = 0;
+    f.vy = 0;
+    return;
+  }
+
+  if (f.rollTimer > 0) {
+    f.rollTimer = Math.max(0, f.rollTimer - safeDt);
+    const next = clampArena(
+      f.x + f.rollDirX * ROLL_SPEED * safeDt,
+      f.y + f.rollDirY * ROLL_SPEED * safeDt,
+    );
+    f.x = next.x;
+    f.y = next.y;
+    return;
+  }
+
+  if (f.dashTimer > 0) {
+    f.dashTimer = Math.max(0, f.dashTimer - safeDt);
+    const dashSpeed = 520;
+    const next = clampArena(
+      f.x + f.dashDirX * dashSpeed * safeDt,
+      f.y + f.dashDirY * dashSpeed * safeDt,
+    );
+    f.x = next.x;
+    f.y = next.y;
+    return;
+  }
+
+  if (f.freezeTimer <= 0 && f.gravityLockTimer <= 0) {
+    const mLen = Math.hypot(input.moveX, input.moveY);
+    const speedMult = f.chillTimer > 0 ? 0.6 : 1;
+    if (mLen > 0.05) {
+      const nx = input.moveX / Math.max(1, mLen);
+      const ny = input.moveY / Math.max(1, mLen);
+      f.vx = nx * PVP_PLAYER_SPEED * speedMult;
+      f.vy = ny * PVP_PLAYER_SPEED * speedMult;
+      if (Math.abs(nx) > 0.08 && f.swingTimer <= 0) f.facing = nx > 0 ? 1 : -1;
+      const next = clampArena(f.x + f.vx * safeDt, f.y + f.vy * safeDt);
+      f.walkDist += Math.hypot(next.x - f.x, next.y - f.y);
+      f.x = next.x;
+      f.y = next.y;
+    } else {
+      f.vx = 0;
+      f.vy = 0;
+    }
+  } else {
+    f.vx = 0;
+    f.vy = 0;
+  }
+
+  // Immediate local melee swing visual prediction
+  if (
+    input.attackHeld &&
+    f.swingCooldown <= 0 &&
+    f.freezeTimer <= 0 &&
+    f.gravityLockTimer <= 0 &&
+    f.spinTimer <= 0
+  ) {
+    const wtCfg = WEAPON_TYPE_STATS[loadout.weaponType];
+    const aim = getAimVec(f, input);
+    f.swingAngle = aim.angle;
+    if (Math.abs(aim.dx) > 0.08) f.facing = aim.dx > 0 ? 1 : -1;
+    f.swingDuration = wtCfg.swingDuration;
+    f.swingTimer = wtCfg.swingDuration;
+    f.swingCooldown = wtCfg.cooldown;
+    f.swingRecoveryTotal = Math.max(0.01, wtCfg.cooldown - wtCfg.swingDuration);
+  }
+}

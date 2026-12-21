@@ -1,4 +1,5 @@
 import type { RaceId } from './races';
+import type { CharUpgradeLevels } from './upgrades';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
@@ -492,6 +493,9 @@ export interface HudSnapshot {
   tutorialSeen?: boolean;
   ownedRaces?: RaceId[];
   equippedRaces?: RaceId[];
+  gemFragments?: number;
+  charUpgrades?: CharUpgradeLevels;
+  luckBonus?: number;
   amethystOrbCount?: number;
   amethystMaxOrbs?: number;
   equippedPowerLevel?: number;

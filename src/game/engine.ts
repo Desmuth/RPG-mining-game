@@ -24,6 +24,7 @@ import {
   RACE_ROLL_COST,
   RACES,
   computeRaceBonuses,
+  getDuplicateRaceRefund,
   getEffectiveForgeUpgrades,
   normalizeRaceState,
   rollRace,
@@ -32,6 +33,16 @@ import {
   type RaceDef,
   type RaceId,
 } from './races';
+import {
+  CHAR_UPGRADES,
+  computeCharUpgradeBonuses,
+  createDefaultCharUpgrades,
+  getCharUpgradeCost,
+  getGemSellReward,
+  normalizeCharUpgrades,
+  type CharUpgradeLevels,
+  type CharUpgradeStat,
+} from './upgrades';
 import {
   AMETHYST_ORB_MAX_HITS,
   AMETHYST_RING_RADIUS,
@@ -231,6 +242,8 @@ export interface SaveData {
   tutorialSeen?: boolean;
   ownedRaces?: RaceId[];
   equippedRaces?: RaceId[];
+  gemFragments?: number;
+  charUpgrades?: CharUpgradeLevels;
   weapon: ForgedGearItem;
   pickaxe: ForgedGearItem;
   armor: ForgedGearItem;
@@ -420,6 +433,8 @@ export class GameEngine {
   private alloys: ForgedAlloy[] = [];
   private essences = 0;
   private satchelEssences = 0;
+  private gemFragments = 0;
+  private charUpgrades: CharUpgradeLevels = createDefaultCharUpgrades();
   private gems: SocketGem[] = [];
   private satchelGems: SocketGem[] = [];
   private gold = 0;
@@ -1279,7 +1294,23 @@ export class GameEngine {
   }
 
   private getRaceBonuses() {
-    return computeRaceBonuses(this.equippedRaces);
+    const rb = computeRaceBonuses(this.equippedRaces);
+    const ub = computeCharUpgradeBonuses(this.charUpgrades);
+    return {
+      damageMult: rb.damageMult + ub.damagePct,
+      gemDamageMult: rb.gemDamageMult + ub.gemDamagePct,
+      defenseBonus: Math.min(0.65, rb.defenseBonus + ub.defenseBonus),
+      maxHpMult: rb.maxHpMult + ub.maxHpPct,
+      moveSpeedMult: rb.moveSpeedMult + ub.moveSpeedPct,
+      cooldownMult: Math.max(0.3, rb.cooldownMult - ub.cooldownReducePct),
+      minePowerMult: rb.minePowerMult,
+      oreDropMult: rb.oreDropMult + ub.oreDropPct,
+      goldMult: rb.goldMult,
+      forgeLevelBonus: rb.forgeLevelBonus,
+      healOnKillPct: rb.healOnKillPct,
+      regenPerSecPct: rb.regenPerSecPct,
+      luckBonus: ub.luckBonus,
+    };
   }
 
   private syncPlayerMaxHp(preserveRatio = false): void {
@@ -1295,28 +1326,76 @@ export class GameEngine {
     }
   }
 
-  public rollNewRace(): { race: RaceDef; isNew: boolean } | null {
+  public rollNewRace(): { race: RaceDef; isNew: boolean; refund: number } | null {
     if (this.essences < RACE_ROLL_COST) {
       this.showToast(`Need ${RACE_ROLL_COST} Monster Essences to roll a race!`);
       return null;
     }
     this.essences -= RACE_ROLL_COST;
-    const rolled = rollRace(Math.random);
+    const luck = this.getRaceBonuses().luckBonus;
+    const rolled = rollRace(Math.random, luck);
     const isNew = !this.ownedRaces.includes(rolled.id);
+    let refund = 0;
     if (isNew) {
       this.ownedRaces = [...this.ownedRaces, rolled.id];
+    } else {
+      refund = getDuplicateRaceRefund(rolled.rarity);
+      this.essences += refund;
     }
     sound.playCosmicChime();
-    this.spawnBurst(this.px, this.py, isNew ? 26 : 12, rolled.color, rolled.accent);
+    this.spawnBurst(this.px, this.py, isNew ? 26 : 14, rolled.color, rolled.accent);
     this.showToast(
       isNew
         ? `Unlocked ${rolled.rarity.toUpperCase()} race: ${rolled.name}!`
-        : `Rolled ${rolled.name} (already owned).`,
+        : `Duplicate ${rolled.name} (${rolled.rarity.toUpperCase()}) — refunded +${refund} Ess!`,
     );
     this.saveToStorage();
     this.hudDirty = true;
     this.pushHud(true);
-    return { race: rolled, isNew };
+    return { race: rolled, isNew, refund };
+  }
+
+  public sellGem(gemId: string): { ok: boolean; essences: number; fragments: number } {
+    const idx = this.gems.findIndex((g) => g.id === gemId);
+    if (idx < 0) return { ok: false, essences: 0, fragments: 0 };
+    const gem = this.gems[idx];
+    const reward = getGemSellReward(gem);
+    this.gems.splice(idx, 1);
+    this.essences += reward.essences;
+    this.gemFragments += reward.fragments;
+    sound.playPickup();
+    this.showToast(
+      `Sold ${getGemDisplayName(gem)} for +${reward.essences} Ess & +${reward.fragments} Frag!`,
+    );
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return { ok: true, essences: reward.essences, fragments: reward.fragments };
+  }
+
+  public upgradeCharStat(stat: CharUpgradeStat): boolean {
+    const def = CHAR_UPGRADES[stat];
+    const current = this.charUpgrades[stat] ?? 0;
+    if (current >= def.maxLevel) {
+      this.showToast(`${def.label} is already maxed!`);
+      return false;
+    }
+    const cost = getCharUpgradeCost(stat, current);
+    if (this.gemFragments < cost) {
+      this.showToast(`Need ${cost} Gem Fragments to upgrade ${def.label}.`);
+      return false;
+    }
+    this.gemFragments -= cost;
+    this.charUpgrades = { ...this.charUpgrades, [stat]: current + 1 };
+    if (stat === 'hp') {
+      this.syncPlayerMaxHp(true);
+    }
+    sound.playCosmicChime();
+    this.showToast(`Upgraded ${def.label} to Lv.${current + 1}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
   }
 
   public toggleEquipRace(raceId: RaceId): { ok: boolean; message: string } {
@@ -1992,6 +2071,8 @@ export class GameEngine {
     this.raceModalOpen = false;
     this.ownedRaces = ['human'];
     this.equippedRaces = ['human'];
+    this.gemFragments = 0;
+    this.charUpgrades = createDefaultCharUpgrades();
     this.dungeonReturnState = null;
     this.dungeonWave = 0;
     this.dungeonCleared = false;
@@ -2571,7 +2652,11 @@ export class GameEngine {
     }
 
     this.runSeed = (Date.now() & 0xffffff) + clampedDepth * 313;
-    const generated = generateCaveFloor(clampedDepth, this.runSeed);
+    const generated = generateCaveFloor(
+      clampedDepth,
+      this.runSeed,
+      this.getRaceBonuses().luckBonus,
+    );
     this.caveGrid = generated.grid;
     this.ores = generated.ores;
     this.enemies = generated.enemies;
@@ -7618,6 +7703,9 @@ export class GameEngine {
       tutorialSeen: this.tutorialSeen,
       ownedRaces: [...this.ownedRaces],
       equippedRaces: [...this.equippedRaces],
+      gemFragments: this.gemFragments,
+      charUpgrades: { ...this.charUpgrades },
+      luckBonus: this.getRaceBonuses().luckBonus,
       amethystOrbCount: this.amethystOrbs.length,
       amethystMaxOrbs:
         this.weapon.infusedGem?.type === 'amethyst'
@@ -7679,6 +7767,8 @@ export class GameEngine {
       tutorialSeen: this.tutorialSeen,
       ownedRaces: [...this.ownedRaces],
       equippedRaces: [...this.equippedRaces],
+      gemFragments: this.gemFragments,
+      charUpgrades: { ...this.charUpgrades },
       weapon: { ...this.weapon },
       pickaxe: { ...this.pickaxe },
       armor: { ...this.armor },
@@ -7775,6 +7865,12 @@ export class GameEngine {
     const raceState = normalizeRaceState(parsed.ownedRaces, parsed.equippedRaces);
     this.ownedRaces = raceState.ownedRaces;
     this.equippedRaces = raceState.equippedRaces;
+    if (typeof parsed.gemFragments === 'number' && Number.isFinite(parsed.gemFragments)) {
+      this.gemFragments = Math.max(0, Math.floor(parsed.gemFragments));
+    } else {
+      this.gemFragments = 0;
+    }
+    this.charUpgrades = normalizeCharUpgrades(parsed.charUpgrades);
     if (Array.isArray(parsed.gems)) {
       this.gems = parsed.gems
         .filter(

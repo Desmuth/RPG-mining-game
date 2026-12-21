@@ -24,6 +24,8 @@ import {
   computePvpRivalIndicator,
   createInitialPvpState,
   getPvpCameraZoom,
+  lerpPvpValue,
+  predictPvpLocalFighter,
   pvpScreenToWorld,
   stepPvpSimulation,
   triggerPvpAbility,
@@ -300,6 +302,20 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
   const seenBurstIdsRef = useRef<Set<number>>(new Set());
   const particlesRef = useRef<LocalParticle[]>([]);
   const floatsRef = useRef<LocalFloat[]>([]);
+  const remoteTargetRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: role === 'host' ? stateRef.current.guest.x : stateRef.current.host.x,
+    y: role === 'host' ? stateRef.current.guest.y : stateRef.current.host.y,
+    active: false,
+  });
+  const guestVisualPosRef = useRef<{ x: number; y: number }>({
+    x: stateRef.current.guest.x,
+    y: stateRef.current.guest.y,
+  });
+  const hostVisualPosRef = useRef<{ x: number; y: number }>({
+    x: stateRef.current.host.x,
+    y: stateRef.current.host.y,
+  });
+  const inputSeqRef = useRef(0);
   const lastSendTimeRef = useRef(0);
   const lastHudSyncRef = useRef(0);
   const shakeTraumaRef = useRef(0);
@@ -420,6 +436,9 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
       if (role === 'host') {
         if (msg.type === 'match:input') {
           remoteInputRef.current = msg.input;
+          if (msg.pose) {
+            remoteTargetRef.current = { x: msg.pose.x, y: msg.pose.y, active: true };
+          }
         } else if (msg.type === 'match:action') {
           remoteInputRef.current = msg.input;
           if (msg.action === 'roll') {
@@ -432,16 +451,68 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
         }
       } else {
         if (msg.type === 'match:snapshot') {
-          const prevRound = stateRef.current.roundNumber;
-          if (msg.state.roundNumber !== prevRound) {
+          const incoming = msg.state;
+          const prev = stateRef.current;
+          const roundChanged = incoming.roundNumber !== prev.roundNumber;
+          if (roundChanged) {
             seenFloatIdsRef.current.clear();
             seenBurstIdsRef.current.clear();
             floatsRef.current = [];
             particlesRef.current = [];
             shakeTraumaRef.current = 0;
+            guestVisualPosRef.current = { x: incoming.guest.x, y: incoming.guest.y };
+            hostVisualPosRef.current = { x: incoming.host.x, y: incoming.host.y };
+            remoteTargetRef.current = { x: incoming.host.x, y: incoming.host.y, active: true };
+            stateRef.current = incoming;
+          } else {
+            // Smooth interpolation target for opponent (Host)
+            remoteTargetRef.current = { x: incoming.host.x, y: incoming.host.y, active: true };
+
+            // Keep Guest's predicted local position/animation unless drift is large (e.g. blink/pull/stun/knockback)
+            const localGuest = prev.guest;
+            const drift = Math.hypot(incoming.guest.x - localGuest.x, incoming.guest.y - localGuest.y);
+            const hardSync =
+              incoming.phase !== 'fighting' ||
+              drift > 88 ||
+              incoming.guest.freezeTimer > 0 ||
+              incoming.guest.gravityLockTimer > 0 ||
+              Math.abs(incoming.guest.hp - localGuest.hp) > 0 && drift > 28;
+
+            const mergedGuest: PvpFighterState = hardSync
+              ? incoming.guest
+              : {
+                  ...incoming.guest,
+                  x: localGuest.x + (incoming.guest.x - localGuest.x) * 0.14,
+                  y: localGuest.y + (incoming.guest.y - localGuest.y) * 0.14,
+                  vx: localGuest.vx,
+                  vy: localGuest.vy,
+                  facing: localGuest.facing,
+                  walkDist: localGuest.walkDist,
+                  rollTimer: Math.max(incoming.guest.rollTimer, localGuest.rollTimer),
+                  rollDirX: localGuest.rollTimer > 0 ? localGuest.rollDirX : incoming.guest.rollDirX,
+                  rollDirY: localGuest.rollTimer > 0 ? localGuest.rollDirY : incoming.guest.rollDirY,
+                  swingTimer: Math.max(incoming.guest.swingTimer, localGuest.swingTimer),
+                  swingDuration:
+                    localGuest.swingTimer > 0 ? localGuest.swingDuration : incoming.guest.swingDuration,
+                  swingAngle:
+                    localGuest.swingTimer > 0 ? localGuest.swingAngle : incoming.guest.swingAngle,
+                  swingCooldown: Math.max(localGuest.swingCooldown, incoming.guest.swingCooldown * 0.5),
+                  dashTimer: Math.max(incoming.guest.dashTimer, localGuest.dashTimer),
+                  dashDirX: localGuest.dashTimer > 0 ? localGuest.dashDirX : incoming.guest.dashDirX,
+                  dashDirY: localGuest.dashTimer > 0 ? localGuest.dashDirY : incoming.guest.dashDirY,
+                };
+
+            stateRef.current = {
+              ...incoming,
+              host: {
+                ...incoming.host,
+                x: hostVisualPosRef.current.x,
+                y: hostVisualPosRef.current.y,
+              },
+              guest: mergedGuest,
+            };
           }
-          stateRef.current = msg.state;
-          consumeEventsIntoFx(msg.state);
+          consumeEventsIntoFx(incoming);
         }
       }
     };
@@ -467,8 +538,28 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
         sound.playRoll();
       }
     } else {
-      sound.playRoll();
-      net.send({ type: 'match:action', action: 'roll', input });
+      // Immediate client-side roll prediction at 60 FPS for zero-latency feel
+      const predicted = triggerPvpRoll(
+        stateRef.current,
+        'guest',
+        input,
+        Boolean(guestLoadout.isMaster),
+      );
+      if (predicted) sound.playRoll();
+      const g = stateRef.current.guest;
+      net.send({
+        type: 'match:action',
+        action: 'roll',
+        input,
+        pose: {
+          x: g.x,
+          y: g.y,
+          vx: g.vx,
+          vy: g.vy,
+          facing: g.facing >= 0 ? 1 : -1,
+          walkDist: g.walkDist,
+        },
+      });
     }
   };
 
@@ -480,7 +571,20 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
       }
     } else {
       sound.playAbility(guestLoadout.weaponType);
-      net.send({ type: 'match:action', action: 'ability', input });
+      const g = stateRef.current.guest;
+      net.send({
+        type: 'match:action',
+        action: 'ability',
+        input,
+        pose: {
+          x: g.x,
+          y: g.y,
+          vx: g.vx,
+          vy: g.vy,
+          facing: g.facing >= 0 ? 1 : -1,
+          walkDist: g.walkDist,
+        },
+      });
     }
   };
 
@@ -1118,18 +1222,73 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
           guestLoadout,
           dt,
         );
+        // Smoothly interpolate visual Guest position toward authoritative/predicted target
+        const gxTarget = remoteTargetRef.current.active
+          ? (s.guest.x + remoteTargetRef.current.x) * 0.5
+          : s.guest.x;
+        const gyTarget = remoteTargetRef.current.active
+          ? (s.guest.y + remoteTargetRef.current.y) * 0.5
+          : s.guest.y;
+        guestVisualPosRef.current.x = lerpPvpValue(guestVisualPosRef.current.x, gxTarget, dt, 18);
+        guestVisualPosRef.current.y = lerpPvpValue(guestVisualPosRef.current.y, gyTarget, dt, 18);
+        hostVisualPosRef.current.x = s.host.x;
+        hostVisualPosRef.current.y = s.host.y;
         consumeEventsIntoFx(s);
 
-        if (now - lastSendTimeRef.current >= 32) {
+        if (now - lastSendTimeRef.current >= 33) {
           lastSendTimeRef.current = now;
-          net.send({ type: 'match:snapshot', state: s });
-          s.floatEvents = [];
-          s.burstEvents = [];
+          const hasEvents = s.floatEvents.length > 0 || s.burstEvents.length > 0;
+          if (hasEvents || s.phase !== 'fighting') {
+            // Send reliable JSON when hits/bursts/phase transitions occur
+            net.send({ type: 'match:snapshot', state: s });
+            s.floatEvents = [];
+            s.burstEvents = [];
+          } else {
+            // Send fast unreliable JSON for steady-state position updates
+            net.sendFast({ type: 'match:snapshot', state: s, fast: true });
+          }
         }
       } else {
-        if (now - lastSendTimeRef.current >= 32) {
+        // 60 FPS Client-Side Prediction for Guest — NEVER blocked waiting for Host packets!
+        const s = stateRef.current;
+        predictPvpLocalFighter(s.guest, guestLoadout, localInputRef.current, dt, s.phase);
+        guestVisualPosRef.current.x = s.guest.x;
+        guestVisualPosRef.current.y = s.guest.y;
+
+        // Smoothly interpolate opponent (Host) position between network snapshots
+        if (remoteTargetRef.current.active) {
+          hostVisualPosRef.current.x = lerpPvpValue(
+            hostVisualPosRef.current.x,
+            remoteTargetRef.current.x,
+            dt,
+            16,
+          );
+          hostVisualPosRef.current.y = lerpPvpValue(
+            hostVisualPosRef.current.y,
+            remoteTargetRef.current.y,
+            dt,
+            16,
+          );
+          s.host.x = hostVisualPosRef.current.x;
+          s.host.y = hostVisualPosRef.current.y;
+        }
+
+        if (now - lastSendTimeRef.current >= 33) {
           lastSendTimeRef.current = now;
-          net.send({ type: 'match:input', input: localInputRef.current });
+          inputSeqRef.current += 1;
+          net.sendFast({
+            type: 'match:input',
+            input: localInputRef.current,
+            seq: inputSeqRef.current,
+            pose: {
+              x: s.guest.x,
+              y: s.guest.y,
+              vx: s.guest.vx,
+              vy: s.guest.vy,
+              facing: s.guest.facing >= 0 ? 1 : -1,
+              walkDist: s.guest.walkDist,
+            },
+          });
         }
       }
 
@@ -1149,7 +1308,19 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
         if (fl.life <= 0) floatsRef.current.splice(i, 1);
       }
 
-      renderArena(stateRef.current, dt);
+      // Render using interpolated rival position without mutating authoritative Host simulation coords
+      const s = stateRef.current;
+      if (role === 'host') {
+        const savedX = s.guest.x;
+        const savedY = s.guest.y;
+        s.guest.x = guestVisualPosRef.current.x;
+        s.guest.y = guestVisualPosRef.current.y;
+        renderArena(s, dt);
+        s.guest.x = savedX;
+        s.guest.y = savedY;
+      } else {
+        renderArena(s, dt);
+      }
 
       if (now - lastHudSyncRef.current >= 70) {
         lastHudSyncRef.current = now;

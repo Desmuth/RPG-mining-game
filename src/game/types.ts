@@ -3,7 +3,7 @@ import type { CharUpgradeLevels } from './upgrades';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
-export type ZoneKind = 'surface' | 'cave' | 'dungeon' | 'space' | 'spaceship';
+export type ZoneKind = 'surface' | 'house' | 'cave' | 'dungeon' | 'space' | 'spaceship';
 
 export type OreRarity =
   | 'common'
@@ -425,7 +425,12 @@ export interface InteractionPrompt {
     | 'spaceship_chest'
     | 'enter_secret_dungeon'
     | 'exit_secret_dungeon'
-    | 'race_altar';
+    | 'race_altar'
+    | 'enter_house'
+    | 'exit_house'
+    | 'house_bed'
+    | 'blueprint_table'
+    | 'garden_furniture';
   label: string;
   keyHint: string;
 }
@@ -512,5 +517,11 @@ export interface HudSnapshot {
   amethystMaxOrbs?: number;
   equippedPowerLevel?: number;
   spaceDifficultyMult?: number;
+  blueprintModalOpen?: boolean;
+  unlockedBlueprints?: string[];
+  ownedFurniture?: Record<string, number>;
+  placedFurniture?: Array<{ instanceId: string; id: string; tx: number; ty: number }>;
+  placingFurnitureId?: string | null;
+  houseSleeping?: boolean;
   stats: RunStats;
 }

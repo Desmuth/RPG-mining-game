@@ -574,7 +574,10 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                 'Inspect your freshly quenched gear and equip or store it in your Backpack.'}
             </p>
           </div>
-          {stage !== 'minigame' && stage !== 'heating' && stage !== 'quench' && (
+          {stage !== 'minigame' &&
+            stage !== 'heating' &&
+            stage !== 'quench' &&
+            !(stage === 'result' && !equippedResult && !storedResult) && (
             <div className="flex items-center gap-2 shrink-0">
               {(() => {
                 const furnaceUnlocked = isFurnaceUnlocked(hud.stats.maxDepthReached);
@@ -1831,13 +1834,6 @@ export const ForgeModal: React.FC<ForgeModalProps> = ({
                 }`}
               >
                 {equippedResult ? 'Equipped!' : 'Equip Forged Item'}
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="hearth-slot px-4 py-2.5 font-pixel text-xs text-[#fde68a] hover:border-[#f59e0b] cursor-pointer"
-              >
-                Done
               </button>
             </div>
           </div>

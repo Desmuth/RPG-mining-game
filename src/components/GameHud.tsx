@@ -237,17 +237,19 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 {hud.zone === 'surface'
                   ? 'Surface'
-                  : hud.zone === 'space'
-                    ? 'Space'
-                    : hud.zone === 'spaceship'
-                      ? hud.spaceshipCleared
-                        ? 'Ship · Cleared'
-                        : `Wave ${hud.spaceshipWave ?? 1}/${hud.spaceshipTotalWaves ?? 3}`
-                      : hud.zone === 'dungeon'
-                        ? hud.dungeonCleared
-                          ? 'Sanctum · Cleared'
-                          : `Wave ${hud.dungeonWave ?? 1}/${hud.dungeonTotalWaves ?? 3}`
-                        : `D${hud.depth} · Lv ${getLevelInRegion(hud.depth)}/${LEVELS_PER_REGION}`}
+                  : hud.zone === 'house'
+                    ? 'Home'
+                    : hud.zone === 'space'
+                      ? 'Space'
+                      : hud.zone === 'spaceship'
+                        ? hud.spaceshipCleared
+                          ? 'Ship · Cleared'
+                          : `Wave ${hud.spaceshipWave ?? 1}/${hud.spaceshipTotalWaves ?? 3}`
+                        : hud.zone === 'dungeon'
+                          ? hud.dungeonCleared
+                            ? 'Sanctum · Cleared'
+                            : `Wave ${hud.dungeonWave ?? 1}/${hud.dungeonTotalWaves ?? 3}`
+                          : `D${hud.depth} · Lv ${getLevelInRegion(hud.depth)}/${LEVELS_PER_REGION}`}
               </div>
               <div className="text-[11px] sm:text-xs font-semibold text-[#f5efe6] truncate max-w-[110px] sm:max-w-none flex items-center gap-1.5">
                 <span className="truncate">{hud.biomeName}</span>

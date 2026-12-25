@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { BackpackModal } from './components/BackpackModal';
+import { BlueprintModal } from './components/BlueprintModal';
 import { CoopModal } from './components/CoopModal';
 import { CoopVoteBar } from './components/CoopVoteBar';
 import { ForgeModal } from './components/ForgeModal';
@@ -12,6 +13,7 @@ import { PauseModal } from './components/PauseModal';
 import { PvpArena } from './components/PvpArena';
 import { PvpModal } from './components/PvpModal';
 import { RaceModal } from './components/RaceModal';
+import { getFurnitureDef, type FurnitureId } from './game/houseLogic';
 import { SaveSlotsModal, type SaveSlotsModalMode } from './components/SaveSlotsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
@@ -1263,6 +1265,30 @@ export default function App() {
     engineRef.current?.setRaceModalOpen(false);
   };
 
+  const handleCloseBlueprints = () => {
+    engineRef.current?.setBlueprintModalOpen(false);
+  };
+
+  const handleUnlockBlueprint = (id: FurnitureId) => {
+    engineRef.current?.unlockBlueprint(id);
+  };
+
+  const handleBuildFurniture = (id: FurnitureId) => {
+    engineRef.current?.buildFurniture(id);
+  };
+
+  const handleStartPlaceFurniture = (id: FurnitureId) => {
+    engineRef.current?.startPlacingFurniture(id);
+  };
+
+  const handlePickUpFurniture = (instanceId: string) => {
+    engineRef.current?.pickUpPlacedFurniture(instanceId);
+  };
+
+  const handleCancelPlaceFurniture = () => {
+    engineRef.current?.cancelPlacingFurniture();
+  };
+
   const handleRollRace = () => {
     const res = engineRef.current?.rollNewRace();
     if (!res) {
@@ -1616,6 +1642,35 @@ export default function App() {
           onToggleEquipRace={handleToggleEquipRace}
           onClose={handleCloseRaces}
         />
+      )}
+
+      {hud.phase === 'playing' && hud.blueprintModalOpen && (
+        <BlueprintModal
+          hud={hud}
+          onUnlock={handleUnlockBlueprint}
+          onBuild={handleBuildFurniture}
+          onStartPlace={handleStartPlaceFurniture}
+          onPickUpPlaced={handlePickUpFurniture}
+          onClose={handleCloseBlueprints}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.placingFurnitureId && (
+        <div
+          data-testid="placement-banner"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-2.5 flex items-center gap-3 border-[#4ade80]/80 bg-[#0f1c18]/95"
+        >
+          <span className="font-pixel text-xs text-[#86efac]">
+            Click in your garden to place {getFurnitureDef(hud.placingFurnitureId as FurnitureId).name}
+          </span>
+          <button
+            type="button"
+            onClick={handleCancelPlaceFurniture}
+            className="hearth-slot px-2.5 py-1 text-[10px] font-pixel text-[#fca5a5] hover:border-[#ef4444] cursor-pointer"
+          >
+            Cancel (Esc)
+          </button>
+        </div>
       )}
 
       {hud.phase === 'playing' && hud.backpackOpen && (

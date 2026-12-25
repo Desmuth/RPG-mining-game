@@ -20,6 +20,29 @@ import {
   getLevelInRegion,
 } from './data';
 import {
+  COTTAGE_DOOR_POS,
+  COTTAGE_RETURN_POS,
+  HOUSE_BED_RECT,
+  HOUSE_BLUEPRINT_RECT,
+  HOUSE_CHAIR_LEFT,
+  HOUSE_CHAIR_RIGHT,
+  HOUSE_EXIT_TILES,
+  HOUSE_HEIGHT,
+  HOUSE_SPAWN_TILE,
+  HOUSE_TABLE_RECT,
+  HOUSE_WIDTH,
+  buildFurniture as buildFurnitureRule,
+  canPlaceFurnitureAt,
+  getFurnitureDef,
+  normalizeHouseState,
+  placeFurniture as placeFurnitureRule,
+  removePlacedFurniture,
+  unlockBlueprint as unlockBlueprintRule,
+  type FurnitureId,
+  type PlacedFurniture,
+} from './houseLogic';
+import { drawGardenFurniture, renderHouseInterior } from './houseRender';
+import {
   MAX_EQUIPPED_RACES,
   RACE_ROLL_COST,
   RACES,
@@ -313,6 +336,9 @@ export interface SaveData {
   equippedRaces?: RaceId[];
   gemFragments?: number;
   charUpgrades?: CharUpgradeLevels;
+  unlockedBlueprints?: FurnitureId[];
+  ownedFurniture?: Partial<Record<FurnitureId, number>>;
+  placedFurniture?: PlacedFurniture[];
   weapon: ForgedGearItem;
   pickaxe: ForgedGearItem;
   armor: ForgedGearItem;
@@ -404,6 +430,16 @@ export class GameEngine {
   private raceModalOpen = false;
   private ownedRaces: RaceId[] = ['human'];
   private equippedRaces: RaceId[] = ['human'];
+  // Cottage interior & garden blueprint furniture
+  private blueprintModalOpen = false;
+  private unlockedBlueprints: FurnitureId[] = [];
+  private ownedFurniture: Partial<Record<FurnitureId, number>> = {};
+  private placedFurniture: PlacedFurniture[] = [];
+  private placingFurnitureId: FurnitureId | null = null;
+  private houseSleepTimer = 0;
+  private activeFurnitureInstanceId: string | null = null;
+  private activeFurnitureTimer = 0;
+  private nextFurnitureSeq = 1;
   private spaceStarSeeds: Array<{ x: number; y: number; s: number; c: string; p: number }> = [];
   private amethystOrbs: AmethystOrb[] = [];
   private amethystShrapnels: AmethystShrapnel[] = [];
@@ -808,6 +844,8 @@ export class GameEngine {
       this.furnaceOpen ||
       this.gemModalOpen ||
       this.backpackOpen ||
+      this.raceModalOpen ||
+      this.blueprintModalOpen ||
       this.neighborModalOpen ||
       this.settingsOpen
     ) {
@@ -817,6 +855,21 @@ export class GameEngine {
     this.pointerScreenX = e.clientX;
     this.pointerScreenY = e.clientY;
     this.hasPointerMoved = true;
+
+    if (this.placingFurnitureId && this.zone === 'surface') {
+      if (e.button === 2) {
+        this.cancelPlacingFurniture();
+        return;
+      }
+      if (e.button === 0) {
+        const w = this.screenToWorld(e.clientX, e.clientY);
+        const def = getFurnitureDef(this.placingFurnitureId);
+        const tx = Math.floor(w.x / TILE_SIZE - (def.tileW - 1) * 0.5);
+        const ty = Math.floor(w.y / TILE_SIZE - (def.tileH - 1) * 0.5);
+        this.tryPlaceFurnitureAt(tx, ty);
+        return;
+      }
+    }
 
     if (e.button === 2) {
       // Right-click fires the equipped weapon's special ability
@@ -904,6 +957,14 @@ export class GameEngine {
         this.setNeighborModalOpen(false);
         return;
       }
+      if (this.blueprintModalOpen) {
+        this.setBlueprintModalOpen(false);
+        return;
+      }
+      if (this.placingFurnitureId) {
+        this.cancelPlacingFurniture();
+        return;
+      }
       if (this.phase === 'playing') {
         this.setPaused(true);
       } else if (this.phase === 'paused') {
@@ -919,6 +980,8 @@ export class GameEngine {
       this.furnaceOpen ||
       this.gemModalOpen ||
       this.backpackOpen ||
+      this.raceModalOpen ||
+      this.blueprintModalOpen ||
       this.neighborModalOpen
     ) {
       if (code === 'KeyE') {
@@ -927,6 +990,8 @@ export class GameEngine {
         if (this.furnaceOpen) this.setFurnaceOpen(false);
         if (this.gemModalOpen) this.setGemModalOpen(false);
         if (this.backpackOpen) this.setBackpackOpen(false);
+        if (this.raceModalOpen) this.setRaceModalOpen(false);
+        if (this.blueprintModalOpen) this.setBlueprintModalOpen(false);
         if (this.neighborModalOpen) this.setNeighborModalOpen(false);
       } else if (code === 'KeyB' && this.backpackOpen) {
         e.preventDefault();
@@ -1700,6 +1765,7 @@ export class GameEngine {
       this.furnaceOpen = false;
       this.gemModalOpen = false;
       this.backpackOpen = false;
+      this.blueprintModalOpen = false;
       this.neighborModalOpen = false;
       this.settingsOpen = false;
     }
@@ -1708,6 +1774,171 @@ export class GameEngine {
     this.touchMoveX = 0;
     this.touchMoveY = 0;
     this.touchAttackHeld = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setBlueprintModalOpen(open: boolean): void {
+    this.blueprintModalOpen = open;
+    if (open) {
+      this.forgeOpen = false;
+      this.furnaceOpen = false;
+      this.gemModalOpen = false;
+      this.backpackOpen = false;
+      this.raceModalOpen = false;
+      this.neighborModalOpen = false;
+      this.settingsOpen = false;
+      this.placingFurnitureId = null;
+    }
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAttackHeld = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public enterHouse(): void {
+    this.zone = 'house';
+    this.px = HOUSE_SPAWN_TILE.x * TILE_SIZE;
+    this.py = HOUSE_SPAWN_TILE.y * TILE_SIZE;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.camX = (HOUSE_WIDTH * TILE_SIZE) / 2;
+    this.camY = (HOUSE_HEIGHT * TILE_SIZE) / 2;
+    this.houseSleepTimer = 0;
+    this.placingFurnitureId = null;
+    sound.playPickup();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public exitHouse(): void {
+    this.zone = 'surface';
+    this.px = COTTAGE_RETURN_POS.x;
+    this.py = COTTAGE_RETURN_POS.y;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.houseSleepTimer = 0;
+    this.blueprintModalOpen = false;
+    this.camX = this.px;
+    this.camY = this.py;
+    this.clampCameraToWorld();
+    sound.playPickup();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public unlockBlueprint(id: FurnitureId): void {
+    const res = unlockBlueprintRule(id, this.unlockedBlueprints, this.gold, this.stash);
+    this.showToast(res.message);
+    if (!res.ok) {
+      sound.playMineHit(false);
+      this.hudDirty = true;
+      this.pushHud(true);
+      return;
+    }
+    this.unlockedBlueprints = res.nextUnlocked;
+    this.gold = res.nextGold;
+    this.stash = res.nextStash;
+    sound.playCosmicChime();
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public buildFurniture(id: FurnitureId): void {
+    const res = buildFurnitureRule(id, this.unlockedBlueprints, this.ownedFurniture, this.gold);
+    this.showToast(res.message);
+    if (!res.ok) {
+      sound.playMineHit(false);
+      this.hudDirty = true;
+      this.pushHud(true);
+      return;
+    }
+    this.ownedFurniture = res.nextOwned;
+    this.gold = res.nextGold;
+    sound.playPickup();
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public startPlacingFurniture(id: FurnitureId): void {
+    if ((this.ownedFurniture[id] ?? 0) <= 0) {
+      this.showToast('Build one first before placing it!');
+      return;
+    }
+    this.blueprintModalOpen = false;
+    if (this.zone === 'house') {
+      this.exitHouse();
+    }
+    this.placingFurnitureId = id;
+    this.showToast(`Click in your garden to place ${getFurnitureDef(id).name} (Esc to cancel)`);
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public cancelPlacingFurniture(): void {
+    if (!this.placingFurnitureId) return;
+    this.placingFurnitureId = null;
+    this.showToast('Placement cancelled.');
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public pickUpPlacedFurniture(instanceId: string): void {
+    const res = removePlacedFurniture(this.placedFurniture, this.ownedFurniture, instanceId);
+    if (!res.ok || !res.removed) return;
+    this.placedFurniture = res.nextPlaced;
+    this.ownedFurniture = res.nextOwned;
+    if (this.activeFurnitureInstanceId === instanceId) {
+      this.activeFurnitureInstanceId = null;
+      this.activeFurnitureTimer = 0;
+    }
+    sound.playPickup();
+    this.showToast(`Picked up ${getFurnitureDef(res.removed.id).name}.`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  private tryPlaceFurnitureAt(tx: number, ty: number): void {
+    if (!this.placingFurnitureId) return;
+    const id = this.placingFurnitureId;
+    const res = placeFurnitureRule(
+      id,
+      tx,
+      ty,
+      this.ownedFurniture,
+      this.placedFurniture,
+      (x, y) => this.isBaseSurfaceTileBlocked(x, y),
+      `furn_${Date.now()}_${this.nextFurnitureSeq++}`,
+    );
+    if (!res.ok) {
+      sound.playMineHit(false);
+      this.showToast(res.message);
+      this.hudDirty = true;
+      this.pushHud(true);
+      return;
+    }
+    this.ownedFurniture = res.nextOwned;
+    this.placedFurniture = res.nextPlaced;
+    sound.playOreBreak();
+    const def = getFurnitureDef(id);
+    this.spawnBurst(
+      (tx + def.tileW * 0.5) * TILE_SIZE,
+      (ty + def.tileH * 0.5) * TILE_SIZE,
+      14,
+      '#fde68a',
+      def.accentColor,
+    );
+    this.showToast(res.message);
+    if ((this.ownedFurniture[id] ?? 0) <= 0) {
+      this.placingFurnitureId = null;
+    }
+    this.saveToStorage();
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -2502,6 +2733,14 @@ export class GameEngine {
     this.raceModalOpen = false;
     this.ownedRaces = ['human'];
     this.equippedRaces = ['human'];
+    this.blueprintModalOpen = false;
+    this.unlockedBlueprints = [];
+    this.ownedFurniture = {};
+    this.placedFurniture = [];
+    this.placingFurnitureId = null;
+    this.houseSleepTimer = 0;
+    this.activeFurnitureInstanceId = null;
+    this.activeFurnitureTimer = 0;
     this.gemFragments = 0;
     this.charUpgrades = createDefaultCharUpgrades();
     this.dungeonReturnState = null;
@@ -3282,6 +3521,14 @@ export class GameEngine {
         this.px - (FURNACE_TILE.x * TILE_SIZE + 16),
         this.py - (FURNACE_TILE.y * TILE_SIZE + 16),
       );
+      const distDoor = Math.hypot(this.px - COTTAGE_DOOR_POS.x, this.py - (COTTAGE_DOOR_POS.y + 32));
+      if (distDoor < 48 && this.py <= 348 && distDoor <= distFurnace) {
+        return {
+          id: 'enter_house',
+          label: 'Enter Cottage',
+          keyHint: 'E',
+        };
+      }
       if (distFurnace < 54 && (distFurnace <= distAnvil || distAnvil >= 54)) {
         return {
           id: 'furnace',
@@ -3335,6 +3582,27 @@ export class GameEngine {
         };
       }
 
+
+      // Check nearby interactive placed garden furniture (Swing, Pool, Fire Pit)
+      for (const pf of this.placedFurniture) {
+        const def = getFurnitureDef(pf.id);
+        if (!def.functional) continue;
+        const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
+        const cy = (pf.ty + def.tileH * 0.5) * TILE_SIZE;
+        if (Math.hypot(this.px - cx, this.py - cy) < Math.max(def.tileW, def.tileH) * 24 + 22) {
+          return {
+            id: 'garden_furniture',
+            label:
+              pf.id === 'garden_swing'
+                ? 'Swing on Oak Swing'
+                : pf.id === 'garden_pool'
+                  ? 'Splash in Garden Pool'
+                  : 'Roast Marshmallow',
+            keyHint: 'E',
+          };
+        }
+      }
+
       if (canOpenSpacePortal(this.weapon, this.defeatedBossDepths)) {
         const distPortal = Math.hypot(
           this.px - CHIMNEY_WORLD_POS.x,
@@ -3347,6 +3615,27 @@ export class GameEngine {
             keyHint: 'E',
           };
         }
+      }
+      return null;
+    }
+
+    if (this.zone === 'house') {
+      const bedCx = (HOUSE_BED_RECT.x + HOUSE_BED_RECT.w * 0.5) * TILE_SIZE;
+      const bedCy = (HOUSE_BED_RECT.y + HOUSE_BED_RECT.h * 0.5) * TILE_SIZE;
+      if (Math.hypot(this.px - bedCx, this.py - bedCy) < 58) {
+        return { id: 'house_bed', label: 'Sleep in Bed', keyHint: 'E' };
+      }
+
+      const bpCx = (HOUSE_BLUEPRINT_RECT.x + HOUSE_BLUEPRINT_RECT.w * 0.5) * TILE_SIZE;
+      const bpCy = (HOUSE_BLUEPRINT_RECT.y + HOUSE_BLUEPRINT_RECT.h * 0.5) * TILE_SIZE;
+      if (Math.hypot(this.px - bpCx, this.py - bpCy) < 60) {
+        return { id: 'blueprint_table', label: 'Blueprint Table (Decor & Garden)', keyHint: 'E' };
+      }
+
+      const exitCx = (HOUSE_EXIT_TILES[0].x + 1) * TILE_SIZE;
+      const exitCy = HOUSE_EXIT_TILES[0].y * TILE_SIZE;
+      if (Math.hypot(this.px - exitCx, this.py - exitCy) < 52) {
+        return { id: 'exit_house', label: 'Exit to Garden', keyHint: 'E' };
       }
       return null;
     }
@@ -3489,6 +3778,11 @@ export class GameEngine {
         this.px - (FURNACE_TILE.x * TILE_SIZE + 16),
         this.py - (FURNACE_TILE.y * TILE_SIZE + 16),
       );
+      const distDoor = Math.hypot(this.px - COTTAGE_DOOR_POS.x, this.py - (COTTAGE_DOOR_POS.y + 32));
+      if (distDoor < 48 && this.py <= 348 && distDoor <= distFurnace) {
+        this.enterHouse();
+        return;
+      }
       if (distFurnace < 54 && (distFurnace <= distAnvil || distAnvil >= 54)) {
         this.setFurnaceOpen(true);
         return;
@@ -3561,6 +3855,32 @@ export class GameEngine {
         return;
       }
 
+
+      for (const pf of this.placedFurniture) {
+        const def = getFurnitureDef(pf.id);
+        if (!def.functional) continue;
+        const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
+        const cy = (pf.ty + def.tileH * 0.5) * TILE_SIZE;
+        if (Math.hypot(this.px - cx, this.py - cy) < Math.max(def.tileW, def.tileH) * 24 + 22) {
+          this.activeFurnitureInstanceId = pf.instanceId;
+          this.activeFurnitureTimer = 3.0;
+          if (pf.id === 'garden_swing') {
+            sound.playPickup();
+            this.spawnBurst(cx, cy, 10, '#fde68a', '#86efac');
+            this.showToast('Wheee! Swaying gently on the garden swing.');
+          } else if (pf.id === 'garden_pool') {
+            sound.playPickup();
+            this.spawnBurst(cx, cy, 18, '#67e8f9', '#e0f2fe');
+            this.showToast('Splash! That pool water feels refreshing.');
+          } else {
+            sound.playPickup();
+            this.spawnBurst(cx, cy - 8, 12, '#f97316', '#fde047');
+            this.showToast('Toasty! Roasted a golden marshmallow.');
+          }
+          return;
+        }
+      }
+
       if (canOpenSpacePortal(this.weapon, this.defeatedBossDepths)) {
         const distPortal = Math.hypot(
           this.px - CHIMNEY_WORLD_POS.x,
@@ -3581,6 +3901,32 @@ export class GameEngine {
           this.enterSpace();
           return;
         }
+      }
+    } else if (this.zone === 'house') {
+      const bedCx = (HOUSE_BED_RECT.x + HOUSE_BED_RECT.w * 0.5) * TILE_SIZE;
+      const bedCy = (HOUSE_BED_RECT.y + HOUSE_BED_RECT.h * 0.5) * TILE_SIZE;
+      if (Math.hypot(this.px - bedCx, this.py - bedCy) < 58) {
+        if (this.houseSleepTimer <= 0) {
+          this.houseSleepTimer = 2.4;
+          sound.playHeal();
+          this.showToast('Zzz... You took a cozy nap. Nothing else happened!');
+          this.hudDirty = true;
+        }
+        return;
+      }
+
+      const bpCx = (HOUSE_BLUEPRINT_RECT.x + HOUSE_BLUEPRINT_RECT.w * 0.5) * TILE_SIZE;
+      const bpCy = (HOUSE_BLUEPRINT_RECT.y + HOUSE_BLUEPRINT_RECT.h * 0.5) * TILE_SIZE;
+      if (Math.hypot(this.px - bpCx, this.py - bpCy) < 60) {
+        this.setBlueprintModalOpen(true);
+        return;
+      }
+
+      const exitCx = (HOUSE_EXIT_TILES[0].x + 1) * TILE_SIZE;
+      const exitCy = HOUSE_EXIT_TILES[0].y * TILE_SIZE;
+      if (Math.hypot(this.px - exitCx, this.py - exitCy) < 52) {
+        this.exitHouse();
+        return;
       }
     } else if (this.zone === 'space') {
       const nearRelic = this.spaceRelics.find(
@@ -3736,10 +4082,25 @@ export class GameEngine {
       this.gemModalOpen ||
       this.backpackOpen ||
       this.raceModalOpen ||
+      this.blueprintModalOpen ||
       this.neighborModalOpen ||
       this.settingsOpen
     ) {
       return;
+    }
+
+    if (this.houseSleepTimer > 0) {
+      this.houseSleepTimer = Math.max(0, this.houseSleepTimer - dt);
+      if (this.houseSleepTimer === 0) {
+        this.hudDirty = true;
+      }
+      return;
+    }
+    if (this.activeFurnitureTimer > 0) {
+      this.activeFurnitureTimer = Math.max(0, this.activeFurnitureTimer - dt);
+      if (this.activeFurnitureTimer === 0) {
+        this.activeFurnitureInstanceId = null;
+      }
     }
 
     // Hitstop freezes simulation physics briefly while rendering & shake continue
@@ -3921,6 +4282,15 @@ export class GameEngine {
       // Gentle garden regen
       if (this.hp < this.maxHp) {
         this.hp = Math.min(this.maxHp, this.hp + dt * 6);
+      }
+    }
+
+    if (this.zone === 'house') {
+      const exitCx = (HOUSE_EXIT_TILES[0].x + 1) * TILE_SIZE;
+      const exitCy = (HOUSE_EXIT_TILES[0].y - 0.15) * TILE_SIZE;
+      if (this.py > exitCy + 10 && Math.abs(this.px - exitCx) < 28) {
+        this.exitHouse();
+        return;
       }
     }
 
@@ -4123,11 +4493,15 @@ export class GameEngine {
     const worldW =
       this.zone === 'surface'
         ? SURFACE_WIDTH * TILE_SIZE
-        : (this.caveGrid?.width ?? 42) * TILE_SIZE;
+        : this.zone === 'house'
+          ? HOUSE_WIDTH * TILE_SIZE
+          : (this.caveGrid?.width ?? 42) * TILE_SIZE;
     const worldH =
       this.zone === 'surface'
         ? SURFACE_HEIGHT * TILE_SIZE
-        : (this.caveGrid?.height ?? 32) * TILE_SIZE;
+        : this.zone === 'house'
+          ? HOUSE_HEIGHT * TILE_SIZE
+          : (this.caveGrid?.height ?? 32) * TILE_SIZE;
     const halfViewW = this.viewW / (2 * this.zoom);
     const halfViewH = this.viewH / (2 * this.zoom);
     if (worldW > halfViewW * 2) {
@@ -6047,22 +6421,63 @@ export class GameEngine {
     }
   }
 
+  private isBaseSurfaceTileBlocked(tx: number, ty: number): boolean {
+    if (tx < 0 || ty < 0 || tx >= SURFACE_WIDTH || ty >= SURFACE_HEIGHT) return true;
+    // Allow walking onto the cottage roof ladder & chimney so players can enter the Space Portal!
+    if (tx >= 5 && tx <= 7 && ty >= 3 && ty <= 9) {
+      return false;
+    }
+    const t = this.surfaceTiles[ty * SURFACE_WIDTH + tx];
+    if (t === 3 || t === 4 || t === 5) return true;
+    if (tx === ANVIL_TILE.x && ty === ANVIL_TILE.y) return true;
+    if (tx === FURNACE_TILE.x && ty === FURNACE_TILE.y) return true;
+    if (tx === RACE_ALTAR_TILE.x && ty === RACE_ALTAR_TILE.y) return true;
+    if (tx === SIGNPOST_TILE.x && ty === SIGNPOST_TILE.y) return true;
+    return false;
+  }
+
   private isTileBlocked(tx: number, ty: number): boolean {
     if (this.zone === 'space') {
       return false; // Infinite open space!
     }
-    if (this.zone === 'surface') {
-      if (tx < 0 || ty < 0 || tx >= SURFACE_WIDTH || ty >= SURFACE_HEIGHT) return true;
-      // Allow walking onto the cottage roof ladder & chimney so players can enter the Space Portal!
-      if (tx >= 5 && tx <= 7 && ty >= 3 && ty <= 9) {
-        return false;
+    if (this.zone === 'house') {
+      if (tx < 1 || tx >= HOUSE_WIDTH - 1 || ty < 2 || ty >= HOUSE_HEIGHT - 1) {
+        // Allow stepping onto exit door mat tiles
+        if (HOUSE_EXIT_TILES.some((e) => e.x === tx && e.y === ty)) return false;
+        return true;
       }
-      const t = this.surfaceTiles[ty * SURFACE_WIDTH + tx];
-      if (t === 3 || t === 4 || t === 5) return true;
-      if (tx === ANVIL_TILE.x && ty === ANVIL_TILE.y) return true;
-      if (tx === FURNACE_TILE.x && ty === FURNACE_TILE.y) return true;
-      if (tx === RACE_ALTAR_TILE.x && ty === RACE_ALTAR_TILE.y) return true;
-      if (tx === SIGNPOST_TILE.x && ty === SIGNPOST_TILE.y) return true;
+      // Solid bed, blueprint table, decor table & chairs
+      if (
+        tx >= HOUSE_BED_RECT.x &&
+        tx < HOUSE_BED_RECT.x + HOUSE_BED_RECT.w &&
+        ty >= HOUSE_BED_RECT.y &&
+        ty < HOUSE_BED_RECT.y + HOUSE_BED_RECT.h
+      ) return true;
+      if (
+        tx >= HOUSE_BLUEPRINT_RECT.x &&
+        tx < HOUSE_BLUEPRINT_RECT.x + HOUSE_BLUEPRINT_RECT.w &&
+        ty >= HOUSE_BLUEPRINT_RECT.y &&
+        ty < HOUSE_BLUEPRINT_RECT.y + HOUSE_BLUEPRINT_RECT.h
+      ) return true;
+      if (
+        tx >= HOUSE_TABLE_RECT.x &&
+        tx < HOUSE_TABLE_RECT.x + HOUSE_TABLE_RECT.w &&
+        ty >= HOUSE_TABLE_RECT.y &&
+        ty < HOUSE_TABLE_RECT.y + HOUSE_TABLE_RECT.h
+      ) return true;
+      if (tx === HOUSE_CHAIR_LEFT.x && ty === HOUSE_CHAIR_LEFT.y) return true;
+      if (tx === HOUSE_CHAIR_RIGHT.x && ty === HOUSE_CHAIR_RIGHT.y) return true;
+      return false;
+    }
+    if (this.zone === 'surface') {
+      if (this.isBaseSurfaceTileBlocked(tx, ty)) return true;
+      for (const pf of this.placedFurniture) {
+        const def = getFurnitureDef(pf.id);
+        if (def.walkable) continue;
+        if (tx >= pf.tx && tx < pf.tx + def.tileW && ty >= pf.ty && ty < pf.ty + def.tileH) {
+          return true;
+        }
+      }
       return false;
     }
     if (!this.caveGrid) return true;
@@ -6263,6 +6678,8 @@ export class GameEngine {
 
     if (this.zone === 'surface') {
       this.renderSurface(ctx);
+    } else if (this.zone === 'house') {
+      renderHouseInterior(ctx, this.elapsed, this.houseSleepTimer > 0, Boolean(this.settings.santaTheme));
     } else if (this.zone === 'space') {
       this.renderSpace(ctx);
     } else if (this.zone === 'spaceship') {
@@ -6276,8 +6693,10 @@ export class GameEngine {
     // Draw teammates in the same zone/depth
     this.renderCoopPeers(ctx);
 
-    // Draw player (unless hidden? Keep player idling on title screen in the smithy!)
-    this.renderPlayer(ctx);
+    // Draw player (tucked into bed when napping inside the cottage)
+    if (!(this.zone === 'house' && this.houseSleepTimer > 0)) {
+      this.renderPlayer(ctx);
+    }
 
     // Draw combat projectiles & FX across ALL zones (fixes invisible star fragments in caves
     // and invisible thrown daggers / blink trails / lightning arcs in Space, Spaceship & Sanctum!)
@@ -6613,6 +7032,59 @@ export class GameEngine {
       this.rebuildMapCache();
     }
     ctx.drawImage(this.mapCacheCanvas, 0, 0);
+
+    // Subtle welcome mat & label outside Cottage Door so players know they can enter
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect(COTTAGE_DOOR_POS.x - 14, COTTAGE_DOOR_POS.y, 28, 8);
+    ctx.fillStyle = '#b45309';
+    ctx.fillRect(COTTAGE_DOOR_POS.x - 10, COTTAGE_DOOR_POS.y + 2, 20, 4);
+    ctx.font = 'bold 6px Silkscreen, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillText('HOME', COTTAGE_DOOR_POS.x, COTTAGE_DOOR_POS.y - 58);
+
+    // Placed garden furniture (decor & interactive swing / pool / fire pit)
+    for (const pf of this.placedFurniture) {
+      drawGardenFurniture(
+        ctx,
+        pf.id,
+        pf.tx * TILE_SIZE,
+        pf.ty * TILE_SIZE,
+        this.elapsed,
+        this.activeFurnitureInstanceId === pf.instanceId && this.activeFurnitureTimer > 0,
+      );
+    }
+
+    // Live ghost preview when placing built furniture in the garden
+    if (this.placingFurnitureId) {
+      const def = getFurnitureDef(this.placingFurnitureId);
+      const w = this.screenToWorld(this.pointerScreenX, this.pointerScreenY);
+      const tx = Math.floor(w.x / TILE_SIZE - (def.tileW - 1) * 0.5);
+      const ty = Math.floor(w.y / TILE_SIZE - (def.tileH - 1) * 0.5);
+      const valid = canPlaceFurnitureAt(
+        this.placingFurnitureId,
+        tx,
+        ty,
+        this.placedFurniture,
+        (x, y) => this.isBaseSurfaceTileBlocked(x, y),
+      );
+      ctx.save();
+      ctx.fillStyle = valid ? 'rgba(74, 222, 128, 0.28)' : 'rgba(248, 113, 113, 0.34)';
+      ctx.strokeStyle = valid ? '#4ade80' : '#f87171';
+      ctx.lineWidth = 2;
+      ctx.fillRect(tx * TILE_SIZE, ty * TILE_SIZE, def.tileW * TILE_SIZE, def.tileH * TILE_SIZE);
+      ctx.strokeRect(tx * TILE_SIZE, ty * TILE_SIZE, def.tileW * TILE_SIZE, def.tileH * TILE_SIZE);
+      ctx.restore();
+      drawGardenFurniture(
+        ctx,
+        this.placingFurnitureId,
+        tx * TILE_SIZE,
+        ty * TILE_SIZE,
+        this.elapsed,
+        false,
+        0.72,
+      );
+    }
 
     // Swirling Chimney Space Portal when holding a Cosmic/Celestial weapon AND after defeating the Depth 30 Duck Boss!
     if (canOpenSpacePortal(this.weapon, this.defeatedBossDepths)) {
@@ -8426,13 +8898,15 @@ export class GameEngine {
       biomeName:
         this.zone === 'surface'
           ? 'Garden Smithy'
-          : this.zone === 'space'
-            ? 'Deep Space'
-            : this.zone === 'spaceship'
-              ? 'Alien Spaceship'
-              : this.zone === 'dungeon'
-                ? 'Secret Sanctum'
-                : biome.name,
+          : this.zone === 'house'
+            ? 'Blacksmith Cottage'
+            : this.zone === 'space'
+              ? 'Deep Space'
+              : this.zone === 'spaceship'
+                ? 'Alien Spaceship'
+                : this.zone === 'dungeon'
+                  ? 'Secret Sanctum'
+                  : biome.name,
       hp: Math.round(this.hp),
       maxHp: Math.round(this.maxHp),
       activeTool: this.activeTool,
@@ -8455,6 +8929,12 @@ export class GameEngine {
       gemModalOpen: this.gemModalOpen,
       backpackOpen: this.backpackOpen,
       raceModalOpen: this.raceModalOpen,
+      blueprintModalOpen: this.blueprintModalOpen,
+      unlockedBlueprints: [...this.unlockedBlueprints],
+      ownedFurniture: { ...this.ownedFurniture } as Record<string, number>,
+      placedFurniture: [...this.placedFurniture],
+      placingFurnitureId: this.placingFurnitureId,
+      houseSleeping: this.houseSleepTimer > 0,
       settingsOpen: this.settingsOpen,
       settings: { ...this.settings },
       muted: sound.muted,
@@ -8568,6 +9048,9 @@ export class GameEngine {
       equippedRaces: [...this.equippedRaces],
       gemFragments: this.gemFragments,
       charUpgrades: { ...this.charUpgrades },
+      unlockedBlueprints: [...this.unlockedBlueprints],
+      ownedFurniture: { ...this.ownedFurniture },
+      placedFurniture: [...this.placedFurniture],
       weapon: { ...this.weapon },
       pickaxe: { ...this.pickaxe },
       armor: { ...this.armor },
@@ -8670,6 +9153,10 @@ export class GameEngine {
       this.gemFragments = 0;
     }
     this.charUpgrades = normalizeCharUpgrades(parsed.charUpgrades);
+    const houseState = normalizeHouseState(parsed);
+    this.unlockedBlueprints = houseState.unlockedBlueprints;
+    this.ownedFurniture = houseState.ownedFurniture;
+    this.placedFurniture = houseState.placedFurniture;
     if (Array.isArray(parsed.gems)) {
       this.gems = parsed.gems
         .filter(

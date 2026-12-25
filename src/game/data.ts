@@ -104,8 +104,8 @@ export const GEMS: Record<GemType, GemDef> = {
     highlight: '#e9d5ff',
     evolvedColor: '#f472b6',
     evolvedHighlight: '#fef08a',
-    effectText: 'Space-only: Kills add orbiting scrap (3 hits -> shrapnel burst)',
-    evolvedEffectText: 'Kills add 2 orbiting stars that explode into homing glowing shrapnel',
+    effectText: 'Space-only: Kills add orbiting scrap (0.8× base dmg, blocks projectiles -> 0.2× shrapnel)',
+    evolvedEffectText: 'Kills add 2 orbiting stars that block projectiles & burst into homing shrapnel (0.2× dmg)',
   },
 };
 

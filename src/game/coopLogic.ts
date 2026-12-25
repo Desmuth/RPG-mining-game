@@ -1,5 +1,5 @@
 import { generateRoomCode, normalizeRoomCode } from './pvpLogic';
-import type { ForgedGearItem, OreId, OreInventory, SocketGem, ZoneKind } from './types';
+import type { ForgedGearItem, OreId, OreInventory, SocketGem, WeaponType, ZoneKind } from './types';
 
 export const MAX_COOP_PLAYERS = 4;
 export const COOP_VOTE_TIMEOUT_SEC = 25;
@@ -36,12 +36,26 @@ export function getCoopLootMult(teamSize: number): number {
   return 2.5;
 }
 
-/** Blocks entering Space while in a team. */
+/** Average luck bonus across all active team members for sparkling ore generation. */
+export function getAverageTeamLuck(memberLucks: readonly number[], fallbackLuck = 0): number {
+  if (!memberLucks || memberLucks.length === 0) return fallbackLuck;
+  let sum = 0;
+  let count = 0;
+  for (const val of memberLucks) {
+    if (Number.isFinite(val)) {
+      sum += val;
+      count += 1;
+    }
+  }
+  return count > 0 ? sum / count : fallbackLuck;
+}
+
+/** Space is now open to teams of up to MAX_COOP_PLAYERS players. */
 export function canEnterSpaceInCoop(teamSize: number): { ok: boolean; reason: string | null } {
-  if (teamSize > 1) {
+  if (teamSize > MAX_COOP_PLAYERS) {
     return {
       ok: false,
-      reason: 'You cannot enter Space as a team! Leave the team first.',
+      reason: `Max team size in Space is ${MAX_COOP_PLAYERS} players.`,
     };
   }
   return { ok: true, reason: null };
@@ -158,7 +172,7 @@ export function splitLootAcrossTeam(
 // Unanimous Vote (Descend Depth / Enter Secret Dungeon)
 // ---------------------------------------------------------------------------
 
-export type CoopVoteKind = 'descend' | 'enter_dungeon';
+export type CoopVoteKind = 'enter_cave' | 'descend' | 'enter_dungeon' | 'enter_space';
 export type CoopVoteDecision = 'agree' | 'decline';
 export type CoopVoteOutcome = 'pending' | 'approved' | 'declined' | 'expired';
 
@@ -428,11 +442,16 @@ export interface CoopMemberSummary {
   maxHp: number;
   isHost: boolean;
   isForging: boolean;
+  luckBonus?: number;
+  activeTool?: 'weapon' | 'pickaxe';
   armorColor: string;
   armorAccent: string;
   weaponColor: string;
   weaponAccent: string;
   weaponName: string;
+  weaponType?: WeaponType;
+  pickaxeColor?: string;
+  pickaxeAccent?: string;
   isCosmic: boolean;
   isCelestial: boolean;
 }
@@ -441,6 +460,8 @@ export interface CoopPoseSnapshot {
   id: string;
   zone: ZoneKind;
   depth: number;
+  caveSeed?: number;
+  spaceSeed?: number;
   x: number;
   y: number;
   facing: 1 | -1;
@@ -448,6 +469,13 @@ export interface CoopPoseSnapshot {
   hp: number;
   maxHp: number;
   isForging: boolean;
+  luckBonus?: number;
+  activeTool?: 'weapon' | 'pickaxe';
+  weaponType?: WeaponType;
+  pickaxeColor?: string;
+  pickaxeAccent?: string;
+  isPickaxeCosmic?: boolean;
+  isPickaxeCelestial?: boolean;
   swingActive: boolean;
   swingAngle: number;
   rollActive: boolean;

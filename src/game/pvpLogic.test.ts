@@ -6,6 +6,7 @@ import {
   PVP_ARENA_W,
   PVP_COUNTDOWN_SECONDS,
   PVP_ROUND_BANNER_SECONDS,
+  applyGuestPoseOnHost,
   buildPvpLoadout,
   canStartPvpMatch,
   computePvpCameraTarget,
@@ -15,12 +16,15 @@ import {
   getPvpCameraZoom,
   hasSaveUsedCheats,
   isValidRoomCode,
+  mergeHostSnapshotForGuest,
   normalizeRoomCode,
   pvpScreenToWorld,
   roomCodeToPeerId,
+  shouldUpdatePvpHud,
   stepPvpSimulation,
   triggerPvpAbility,
   triggerPvpRoll,
+  type PvpHudComparable,
   type PvpInputState,
 } from './pvpLogic';
 import type { ForgedGearItem, GameSettings, GemType } from './types';
@@ -332,4 +336,91 @@ test('PvP zoomed-in camera follows player, clamps to courtyard edges, projects a
   assert.ok(ind.x > 300 && ind.x < 390);
   assert.ok(Math.abs(ind.angle) < 0.2, 'Pointer should aim right toward rival');
 });
+
+test('Guest never gets its own x/y overwritten mid-round and resets only on a new round', () => {
+  const hostL = buildPvpLoadout('Host', makeWeapon(), STARTER_ARMOR, CLEAN_SETTINGS);
+  const guestL = buildPvpLoadout('Guest', makeWeapon(), STARTER_ARMOR, CLEAN_SETTINGS);
+  const local = createInitialPvpState(hostL, guestL);
+  local.phase = 'fighting';
+  local.guest.x = 612;
+  local.guest.y = 333;
+  local.guest.vx = 180;
+  local.guest.vy = -40;
+  local.guest.facing = -1;
+  local.guest.walkDist = 94;
+
+  const incoming = createInitialPvpState(hostL, guestL);
+  incoming.phase = 'fighting';
+  incoming.host.x = 220;
+  incoming.host.y = 280;
+  incoming.guest.x = 400; // stale position from Host
+  incoming.guest.y = 200;
+  incoming.guest.hp = 55; // authoritative HP MUST still apply
+
+  const mergedSame = mergeHostSnapshotForGuest(local, incoming, { x: 205, y: 270 });
+  assert.equal(mergedSame.roundChanged, false);
+  assert.equal(mergedSame.state.guest.x, 612);
+  assert.equal(mergedSame.state.guest.y, 333);
+  assert.equal(mergedSame.state.guest.vx, 180);
+  assert.equal(mergedSame.state.guest.vy, -40);
+  assert.equal(mergedSame.state.guest.facing, -1);
+  assert.equal(mergedSame.state.guest.walkDist, 94);
+  assert.equal(mergedSame.state.guest.hp, 55);
+  assert.equal(mergedSame.state.host.x, 205);
+  assert.equal(mergedSame.state.host.y, 270);
+
+  // Round transition DOES reset positions to Host snapshot
+  const nextRoundIncoming = { ...incoming, roundNumber: 2 };
+  const mergedNew = mergeHostSnapshotForGuest(local, nextRoundIncoming, { x: 205, y: 270 });
+  assert.equal(mergedNew.roundChanged, true);
+  assert.equal(mergedNew.state.guest.x, 400);
+  assert.equal(mergedNew.state.guest.y, 200);
+});
+
+test('Host accepts Guest client-owned pose clamped safely inside arena bounds', () => {
+  const hostL = buildPvpLoadout('Host', makeWeapon(), STARTER_ARMOR, CLEAN_SETTINGS);
+  const guestL = buildPvpLoadout('Guest', makeWeapon(), STARTER_ARMOR, CLEAN_SETTINGS);
+  const state = createInitialPvpState(hostL, guestL);
+  state.phase = 'fighting';
+
+  applyGuestPoseOnHost(state, { x: 520, y: 310, vx: 120, vy: 0, facing: -1, walkDist: 42 });
+  assert.equal(state.guest.x, 520);
+  assert.equal(state.guest.y, 310);
+  assert.equal(state.guest.facing, -1);
+  assert.equal(state.guest.walkDist, 42);
+
+  // Out-of-bounds pose is clamped inside arena
+  applyGuestPoseOnHost(state, { x: 99999, y: -99999, vx: 0, vy: 0, facing: 1, walkDist: 50 });
+  assert.ok(state.guest.x < PVP_ARENA_W);
+  assert.ok(state.guest.y > 0);
+});
+
+test('shouldUpdatePvpHud ignores steady movement ticks and triggers on HP/round/phase/status changes', () => {
+  const base: PvpHudComparable = {
+    phase: 'fighting',
+    roundNumber: 1,
+    hostWins: 0,
+    guestWins: 0,
+    roundWinner: null,
+    matchWinner: null,
+    phaseTimer: 0,
+    hostHp: 100,
+    hostMaxHp: 100,
+    guestHp: 100,
+    guestMaxHp: 100,
+    myRollCd: 0,
+    myAbilityCd: 0,
+    hostStatuses: [],
+    guestStatuses: [],
+    rematchHostReady: false,
+    rematchGuestReady: false,
+  };
+  assert.equal(shouldUpdatePvpHud(base, { ...base, hostStatuses: [], guestStatuses: [] }), false);
+  assert.equal(shouldUpdatePvpHud(base, { ...base, guestHp: 92 }), true);
+  assert.equal(shouldUpdatePvpHud(base, { ...base, roundNumber: 2 }), true);
+  assert.equal(shouldUpdatePvpHud(base, { ...base, phase: 'round_end' }), true);
+  assert.equal(shouldUpdatePvpHud(base, { ...base, hostStatuses: ['BURN'] }), true);
+  assert.equal(shouldUpdatePvpHud(base, { ...base, myRollCd: 0.4 }), true);
+});
+
 

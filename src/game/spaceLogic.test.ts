@@ -171,19 +171,21 @@ test('Amethyst explodes in 1 hit, scales max orbs with level, and Beta Amethyst 
   }
   assert.equal(betaOrbs.length, getAmethystMaxOrbs(5));
 
-  // Single hit explodes normal orb into 5 non-homing shrapnel
+  // Single hit explodes normal orb into 5 non-homing shrapnel (0.8x contact, 0.2x shrapnel)
   const res = hitAmethystOrb(normalOrbs, normalOrbs[0].id, 0, 0, 20, 1, nextId);
   assert.equal(res.exploded, true);
+  assert.equal(res.contactDamage, 16);
   assert.equal(res.survivingOrbs.length, 0);
   assert.equal(res.shrapnel.length, AMETHYST_SHRAPNEL_COUNT);
-  assert.equal(res.shrapnel.every((s) => !s.homing), true);
+  assert.equal(res.shrapnel.every((s) => !s.homing && s.damage === 4), true);
 
-  // Single hit explodes Beta Amethyst star into 7 glowing homing shrapnel
+  // Single hit explodes Beta Amethyst star into 7 glowing homing shrapnel (0.8x contact, 0.2x shrapnel)
   const targetStar = betaOrbs[0];
   const sRes = hitAmethystOrb(betaOrbs, targetStar.id, 0, 0, 20, 5, nextId);
   assert.equal(sRes.exploded, true);
+  assert.equal(sRes.contactDamage, 16);
   assert.equal(sRes.shrapnel.length, BETA_AMETHYST_SHRAPNEL_COUNT);
-  assert.equal(sRes.shrapnel.every((s) => s.homing && s.glowing), true);
+  assert.equal(sRes.shrapnel.every((s) => s.homing && s.glowing && s.damage === 4), true);
 });
 
 test('Space difficulty scales with average equipped gear power level', () => {

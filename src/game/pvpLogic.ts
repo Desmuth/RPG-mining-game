@@ -1297,3 +1297,155 @@ export function predictPvpLocalFighter(
     f.swingRecoveryTotal = Math.max(0.01, wtCfg.cooldown - wtCfg.swingDuration);
   }
 }
+
+export interface PvpGuestPosePayload {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: 1 | -1;
+  walkDist: number;
+}
+
+/**
+ * Applies the Guest's client-owned { x, y } position to the Host simulation
+ * clamped safely inside arena bounds so Host hit detection matches Guest view.
+ */
+export function applyGuestPoseOnHost(
+  state: PvpMatchState,
+  pose: PvpGuestPosePayload,
+): void {
+  if (state.phase !== 'fighting') return;
+  if (!Number.isFinite(pose.x) || !Number.isFinite(pose.y)) return;
+  const clamped = clampArena(pose.x, pose.y);
+  state.guest.x = clamped.x;
+  state.guest.y = clamped.y;
+  if (Number.isFinite(pose.vx)) state.guest.vx = pose.vx;
+  if (Number.isFinite(pose.vy)) state.guest.vy = pose.vy;
+  if (pose.facing === 1 || pose.facing === -1) state.guest.facing = pose.facing;
+  if (Number.isFinite(pose.walkDist)) state.guest.walkDist = pose.walkDist;
+}
+
+/**
+ * Merges an incoming Host state snapshot onto the Guest WITHOUT ever overwriting
+ * the Guest's own predicted x/y/vx/vy/facing/walkDist during an active round.
+ * Only resets positions when a brand-new round begins.
+ */
+export function mergeHostSnapshotForGuest(
+  localState: PvpMatchState,
+  incoming: PvpMatchState,
+  hostVisualPos: { x: number; y: number },
+): { state: PvpMatchState; roundChanged: boolean } {
+  const roundChanged = incoming.roundNumber !== localState.roundNumber;
+  if (roundChanged) {
+    return { state: incoming, roundChanged: true };
+  }
+
+  const localGuest = localState.guest;
+  // Never overwrite Guest's own x, y, vx, vy, facing, walkDist mid-round.
+  const mergedGuest: PvpFighterState = {
+    ...incoming.guest,
+    x: localGuest.x,
+    y: localGuest.y,
+    vx: localGuest.vx,
+    vy: localGuest.vy,
+    facing: localGuest.facing,
+    walkDist: localGuest.walkDist,
+    rollTimer: Math.max(incoming.guest.rollTimer, localGuest.rollTimer),
+    rollDirX: localGuest.rollTimer > 0 ? localGuest.rollDirX : incoming.guest.rollDirX,
+    rollDirY: localGuest.rollTimer > 0 ? localGuest.rollDirY : incoming.guest.rollDirY,
+    swingTimer: Math.max(incoming.guest.swingTimer, localGuest.swingTimer),
+    swingDuration:
+      localGuest.swingTimer > 0 ? localGuest.swingDuration : incoming.guest.swingDuration,
+    swingAngle: localGuest.swingTimer > 0 ? localGuest.swingAngle : incoming.guest.swingAngle,
+    swingCooldown: Math.max(localGuest.swingCooldown, incoming.guest.swingCooldown * 0.5),
+    dashTimer: Math.max(incoming.guest.dashTimer, localGuest.dashTimer),
+    dashDirX: localGuest.dashTimer > 0 ? localGuest.dashDirX : incoming.guest.dashDirX,
+    dashDirY: localGuest.dashTimer > 0 ? localGuest.dashDirY : incoming.guest.dashDirY,
+  };
+
+  return {
+    roundChanged: false,
+    state: {
+      ...incoming,
+      host: {
+        ...incoming.host,
+        x: hostVisualPos.x,
+        y: hostVisualPos.y,
+      },
+      guest: mergedGuest,
+    },
+  };
+}
+
+export interface PvpHudComparable {
+  phase: PvpMatchState['phase'];
+  roundNumber: number;
+  hostWins: number;
+  guestWins: number;
+  roundWinner: PvpMatchState['roundWinner'];
+  matchWinner: PvpMatchState['matchWinner'];
+  phaseTimer: number;
+  hostHp: number;
+  hostMaxHp: number;
+  guestHp: number;
+  guestMaxHp: number;
+  myRollCd: number;
+  myAbilityCd: number;
+  hostStatuses: string[];
+  guestStatuses: string[];
+  rematchHostReady: boolean;
+  rematchGuestReady: boolean;
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true ONLY when visible HUD values actually changed (HP, round, phase,
+ * match status, statuses, rematch flags, discrete countdown label, or 0.1s cooldown step).
+ * Prevents needless React re-renders during steady movement ticks.
+ */
+export function shouldUpdatePvpHud(
+  prev: PvpHudComparable,
+  next: PvpHudComparable,
+): boolean {
+  if (
+    prev.phase !== next.phase ||
+    prev.roundNumber !== next.roundNumber ||
+    prev.hostWins !== next.hostWins ||
+    prev.guestWins !== next.guestWins ||
+    prev.roundWinner !== next.roundWinner ||
+    prev.matchWinner !== next.matchWinner ||
+    prev.hostHp !== next.hostHp ||
+    prev.hostMaxHp !== next.hostMaxHp ||
+    prev.guestHp !== next.guestHp ||
+    prev.guestMaxHp !== next.guestMaxHp ||
+    prev.rematchHostReady !== next.rematchHostReady ||
+    prev.rematchGuestReady !== next.rematchGuestReady
+  ) {
+    return true;
+  }
+
+  // Only update countdown text when displayed step (3 / 2 / 1 / FIGHT!) changes
+  if (next.phase === 'countdown') {
+    const prevStep = prev.phaseTimer > 0.55 ? Math.ceil(prev.phaseTimer - 0.35) : 0;
+    const nextStep = next.phaseTimer > 0.55 ? Math.ceil(next.phaseTimer - 0.35) : 0;
+    if (prevStep !== nextStep) return true;
+  }
+
+  // Only update cooldown buttons when their displayed 0.1s string actually changes
+  if (Math.ceil(prev.myRollCd * 10) !== Math.ceil(next.myRollCd * 10)) return true;
+  if (Math.ceil(prev.myAbilityCd * 10) !== Math.ceil(next.myAbilityCd * 10)) return true;
+
+  if (!sameStringArray(prev.hostStatuses, next.hostStatuses)) return true;
+  if (!sameStringArray(prev.guestStatuses, next.guestStatuses)) return true;
+
+  return false;
+}
+

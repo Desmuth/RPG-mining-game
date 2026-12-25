@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EMPTY_INVENTORY } from './data';
 import {
+  generateCaveFloor,
+  canRedeemCodesForName,
+  isNameChangeAllowed,
+} from './logic';
+import {
   MAX_COOP_PLAYERS,
   applyTradeDelta,
   canEnterSpaceInCoop,
@@ -11,6 +16,7 @@ import {
   createCoopVote,
   createEmptyTradeOffer,
   evaluateCoopVote,
+  getAverageTeamLuck,
   getCoopLootMult,
   getCoopMonsterHpMult,
   splitLootAcrossTeam,
@@ -77,11 +83,11 @@ test('loot multiplier increases with team size and splits total fairly without l
   );
 });
 
-test('space entry is allowed solo and blocked when in a team', () => {
+test('space entry is allowed for teams up to MAX_COOP_PLAYERS', () => {
   assert.equal(canEnterSpaceInCoop(1).ok, true);
-  const blocked = canEnterSpaceInCoop(2);
-  assert.equal(blocked.ok, false);
-  assert.match(blocked.reason ?? '', /Space/i);
+  assert.equal(canEnterSpaceInCoop(2).ok, true);
+  assert.equal(canEnterSpaceInCoop(4).ok, true);
+  assert.equal(canEnterSpaceInCoop(5).ok, false);
 });
 
 test('unanimous vote requires every teammate to agree, cancels on decline or timeout', () => {
@@ -209,3 +215,91 @@ test('trading validates ownership, resets ready on offer changes, and swaps atom
   assert.equal(nextA.gems.length, 0);
   assert.equal(nextB.gems.length, 1);
 });
+
+test('enter_cave unanimous vote requires every team member to agree before entering', () => {
+  let vote = createCoopVote({
+    id: 'v-cave',
+    kind: 'enter_cave',
+    targetDepth: 1,
+    seed: 987654,
+    proposerId: 'host',
+    proposerName: 'Host',
+    memberIds: ['host', 'guestA', 'guestB'],
+    nowMs: 1000,
+  });
+  assert.equal(vote.kind, 'enter_cave');
+  assert.equal(evaluateCoopVote(vote, 2000), 'pending');
+  vote = castCoopVote(vote, 'guestA', 'agree');
+  assert.equal(evaluateCoopVote(vote, 2000), 'pending');
+  vote = castCoopVote(vote, 'guestB', 'agree');
+  assert.equal(evaluateCoopVote(vote, 2000), 'approved');
+});
+
+test('generateCaveFloor produces identical map tiles, ladders, ores, enemies, and secret door for all players even with different Luck bonuses', () => {
+  for (const [depth, seed] of [
+    [1, 123456],
+    [4, 998877],
+    [5, 424242],
+  ] as const) {
+    const lowLuck = generateCaveFloor(depth, seed, 0);
+    const highLuck = generateCaveFloor(depth, seed, 0.85);
+
+    assert.deepEqual(lowLuck.grid.tiles, highLuck.grid.tiles);
+    assert.equal(lowLuck.grid.spawnX, highLuck.grid.spawnX);
+    assert.equal(lowLuck.grid.spawnY, highLuck.grid.spawnY);
+    assert.equal(lowLuck.grid.ladderDownX, highLuck.grid.ladderDownX);
+    assert.equal(lowLuck.grid.ladderDownY, highLuck.grid.ladderDownY);
+    assert.equal(lowLuck.grid.secretDoorX, highLuck.grid.secretDoorX);
+    assert.equal(lowLuck.grid.secretDoorY, highLuck.grid.secretDoorY);
+
+    assert.deepEqual(
+      lowLuck.ores.map((o) => ({ tx: o.tx, ty: o.ty })),
+      highLuck.ores.map((o) => ({ tx: o.tx, ty: o.ty })),
+    );
+    assert.deepEqual(
+      lowLuck.enemies.map((e) => ({ kind: e.kind, x: e.x, y: e.y })),
+      highLuck.enemies.map((e) => ({ kind: e.kind, x: e.x, y: e.y })),
+    );
+  }
+});
+
+test('getAverageTeamLuck averages luck across all team members', () => {
+  assert.equal(getAverageTeamLuck([], 0.15), 0.15);
+  assert.ok(Math.abs(getAverageTeamLuck([0.0, 0.3, 0.6]) - 0.3) < 0.0001);
+  assert.ok(Math.abs(getAverageTeamLuck([0.1, 0.5]) - 0.3) < 0.0001);
+});
+
+test('enter_space unanimous vote requires every team member to agree', () => {
+  let vote = createCoopVote({
+    id: 'v-space',
+    kind: 'enter_space',
+    targetDepth: 1,
+    seed: 555666,
+    proposerId: 'host',
+    proposerName: 'Host',
+    memberIds: ['host', 'guest1'],
+    nowMs: 1000,
+  });
+  assert.equal(vote.kind, 'enter_space');
+  assert.equal(evaluateCoopVote(vote, 1500), 'pending');
+  vote = castCoopVote(vote, 'guest1', 'agree');
+  assert.equal(evaluateCoopVote(vote, 1500), 'approved');
+});
+
+test('redeem codes are strictly locked to exact name Desmuth and nobody else can set their name to Desmuth', () => {
+  assert.equal(canRedeemCodesForName('Desmuth'), true);
+  assert.equal(canRedeemCodesForName('desmuth'), false);
+  assert.equal(canRedeemCodesForName('DESMUTH'), false);
+  assert.equal(canRedeemCodesForName('Blacksmith'), false);
+
+  // Non-Desmuth players are blocked from changing their name to any casing of Desmuth
+  assert.equal(isNameChangeAllowed('Blacksmith', 'Desmuth').ok, false);
+  assert.equal(isNameChangeAllowed('Blacksmith', 'desmuth').ok, false);
+  assert.equal(isNameChangeAllowed('Blacksmith', 'DESMUTH').ok, false);
+  assert.equal(isNameChangeAllowed('Blacksmith', 'Alice').ok, true);
+
+  // Existing Desmuth owner can keep their name
+  assert.equal(isNameChangeAllowed('Desmuth', 'Desmuth').ok, true);
+});
+
+

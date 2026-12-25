@@ -27,6 +27,7 @@ interface PvpModalProps {
   hostLoadout: PvpLoadout | null;
   guestLoadout: PvpLoadout | null;
   noCheatsOnly: boolean;
+  nameError?: string | null;
   onUpdatePlayerName: (name: string) => void;
   onHostDuel: () => void;
   onJoinDuel: (code: string) => void;
@@ -172,6 +173,7 @@ export const PvpModal: React.FC<PvpModalProps> = ({
   hostLoadout,
   guestLoadout,
   noCheatsOnly,
+  nameError,
   onUpdatePlayerName,
   onHostDuel,
   onJoinDuel,
@@ -249,6 +251,11 @@ export const PvpModal: React.FC<PvpModalProps> = ({
               data-testid="pvp-name-input"
               className="w-full sm:w-72 px-3 py-2 bg-[#140e16] border border-[#594a42] text-sm text-[#fef3c7] outline-none focus:border-[#f59e0b]"
             />
+            {nameError && (
+              <div className="mt-1 text-xs font-medium text-red-400" role="alert">
+                {nameError}
+              </div>
+            )}
           </div>
         )}
 

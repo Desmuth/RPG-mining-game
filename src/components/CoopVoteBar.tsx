@@ -17,9 +17,13 @@ export const CoopVoteBar: React.FC<CoopVoteBarProps> = ({ vote, selfId, nowMs, o
   const myDecision = vote.votes[selfId];
   const secsLeft = Math.max(0, Math.ceil((vote.expiresAt - nowMs) / 1000));
   const actionLabel =
-    vote.kind === 'enter_dungeon'
-      ? `enter Secret Sanctum (Depth ${vote.targetDepth})`
-      : `descend to Depth ${vote.targetDepth}`;
+    vote.kind === 'enter_cave'
+      ? `enter the Cave (Depth ${vote.targetDepth})`
+      : vote.kind === 'enter_space'
+        ? 'enter Space together'
+        : vote.kind === 'enter_dungeon'
+          ? `enter Secret Sanctum (Depth ${vote.targetDepth})`
+          : `descend to Depth ${vote.targetDepth}`;
 
   return (
     <div

@@ -23,6 +23,7 @@ import { normalizeRoomCode } from '../game/pvpLogic';
 interface CoopModalProps {
   open: boolean;
   playerName: string;
+  nameError?: string | null;
   onChangePlayerName: (name: string) => void;
   status: CoopConnectionStatus;
   statusDetail: string;
@@ -41,6 +42,7 @@ interface CoopModalProps {
 export const CoopModal: React.FC<CoopModalProps> = ({
   open,
   playerName,
+  nameError,
   onChangePlayerName,
   status,
   statusDetail,
@@ -106,18 +108,25 @@ export const CoopModal: React.FC<CoopModalProps> = ({
         </div>
 
         {/* Display Name */}
-        <div className="mb-3 flex items-center gap-2">
-          <label className="text-[11px] font-semibold uppercase tracking-wider text-amber-300/80">
-            Name
-          </label>
-          <input
-            type="text"
-            value={playerName}
-            maxLength={18}
-            onChange={(e) => onChangePlayerName(e.target.value)}
-            placeholder="Blacksmith"
-            className="flex-1 rounded-md border border-amber-500/35 bg-black/45 px-2.5 py-1.5 font-mono text-xs text-amber-50 outline-none focus:border-sky-400"
-          />
+        <div className="mb-3 space-y-1">
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-amber-300/80">
+              Name
+            </label>
+            <input
+              type="text"
+              value={playerName}
+              maxLength={18}
+              onChange={(e) => onChangePlayerName(e.target.value)}
+              placeholder="Blacksmith"
+              className="flex-1 rounded-md border border-amber-500/35 bg-black/45 px-2.5 py-1.5 font-mono text-xs text-amber-50 outline-none focus:border-sky-400"
+            />
+          </div>
+          {nameError && (
+            <div className="text-[11px] font-medium text-red-400" role="alert">
+              {nameError}
+            </div>
+          )}
         </div>
 
         {/* Host / Join or Active Room */}

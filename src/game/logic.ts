@@ -1352,6 +1352,31 @@ export function computeGravityClusterPoint(
   };
 }
 
+export const RESERVED_CODE_NAME = 'Desmuth';
+
+/** Strictly requires exact capital-D name "Desmuth" to redeem cheat/smithy codes. */
+export function canRedeemCodesForName(playerName: string | null | undefined): boolean {
+  return (playerName ?? '').trim() === RESERVED_CODE_NAME;
+}
+
+/** Blocks changing a player's name to Desmuth (any casing) unless it is already Desmuth. */
+export function isNameChangeAllowed(
+  currentName: string,
+  nextName: string,
+): { ok: boolean; reason: string | null } {
+  const nextTrim = nextName.trim();
+  if (
+    nextTrim.toLowerCase() === RESERVED_CODE_NAME.toLowerCase() &&
+    currentName.trim() !== RESERVED_CODE_NAME
+  ) {
+    return {
+      ok: false,
+      reason: 'That name is reserved and cannot be used.',
+    };
+  }
+  return { ok: true, reason: null };
+}
+
 export function redeemSecretCode(
   rawCode: string,
   stash: OreInventory,
@@ -2986,10 +3011,16 @@ export function generateCaveFloor(
     }
   };
 
-  const pickWeightedOre = (candidates: OreId[], weights: Map<OreId, number>): OreId => {
+  const lootRng = createRng(((seed + depth * 9973) ^ 0x5f3759df) >>> 0);
+
+  const pickWeightedOre = (
+    candidates: OreId[],
+    weights: Map<OreId, number>,
+    rollFn: () => number = lootRng,
+  ): OreId => {
     let totalW = 0;
     for (const id of candidates) totalW += weights.get(id) ?? 0.1;
-    let roll = rng() * Math.max(0.0001, totalW);
+    let roll = rollFn() * Math.max(0.0001, totalW);
     for (const id of candidates) {
       roll -= weights.get(id) ?? 0.1;
       if (roll <= 0) return id;
@@ -3010,27 +3041,27 @@ export function generateCaveFloor(
     const picked: OreId[] = [];
     const desiredTypes = sparkling
       ? Math.min(pool.length, 3)
-      : pool.length >= 3 && rng() < 0.45
+      : pool.length >= 3 && lootRng() < 0.45
         ? 3
         : Math.min(2, pool.length);
     let remaining = [...pool];
 
     while (picked.length < desiredTypes && remaining.length > 0) {
-      const chosen = pickWeightedOre(remaining, weights);
+      const chosen = pickWeightedOre(remaining, weights, lootRng);
       picked.push(chosen);
       remaining = remaining.filter((id) => id !== chosen);
     }
 
     const totalAmount = sparkling
-      ? 10 + Math.floor(rng() * 6) // 10 to 15 ores from a Sparkling Ore!
-      : 4 + Math.floor(rng() * 3); // 4 to 6 mixed ores per normal rock
+      ? 10 + Math.floor(lootRng() * 6) // 10 to 15 ores from a Sparkling Ore!
+      : 4 + Math.floor(lootRng() * 3); // 4 to 6 mixed ores per normal rock
     const counts = new Map<OreId, number>();
     for (const id of picked) {
       counts.set(id, 1);
     }
     let leftover = Math.max(0, totalAmount - picked.length);
     while (leftover > 0 && picked.length > 0) {
-      const chosen = pickWeightedOre(picked, weights);
+      const chosen = pickWeightedOre(picked, weights, lootRng);
       counts.set(chosen, (counts.get(chosen) ?? 0) + 1);
       leftover -= 1;
     }
@@ -3053,9 +3084,9 @@ export function generateCaveFloor(
 
     // Frequently include 1-2 Coal fuel nuggets (sparkling drops 2-4 Coal guaranteed!)
     if (sparkling) {
-      drops.push({ oreId: 'coal', amount: 2 + Math.floor(rng() * 3) });
-    } else if (rng() < 0.65) {
-      drops.push({ oreId: 'coal', amount: rng() < 0.35 ? 2 : 1 });
+      drops.push({ oreId: 'coal', amount: 2 + Math.floor(lootRng() * 3) });
+    } else if (lootRng() < 0.65) {
+      drops.push({ oreId: 'coal', amount: lootRng() < 0.35 ? 2 : 1 });
     }
 
     return { drops, tierRequired, maxHp };
@@ -3104,11 +3135,11 @@ export function generateCaveFloor(
       }
 
       const depthRatio = maxDist > 0 ? spot.d / maxDist : 0.5;
-      const sparkling = rng() < getSparklingOreChance(luckBonus);
+      const sparkling = lootRng() < getSparklingOreChance(luckBonus);
       const loot = buildRockLoot(depthRatio, sparkling);
       const gemChance = sparkling ? SPARKLING_ORE_GEM_CHANCE : getRockGemDropChance(depth);
       const gemDrop: GemType | null =
-        rng() < gemChance ? CAVE_GEM_ORDER[Math.floor(rng() * CAVE_GEM_ORDER.length)] : null;
+        lootRng() < gemChance ? CAVE_GEM_ORDER[Math.floor(lootRng() * CAVE_GEM_ORDER.length)] : null;
 
       occupied.add(key);
       ores.push({

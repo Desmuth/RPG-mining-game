@@ -20,13 +20,16 @@ import {
   PVP_PAD_TOP,
   PVP_PAD_X,
   PVP_ROUNDS_TO_WIN,
+  applyGuestPoseOnHost,
   computePvpCameraTarget,
   computePvpRivalIndicator,
   createInitialPvpState,
   getPvpCameraZoom,
   lerpPvpValue,
+  mergeHostSnapshotForGuest,
   predictPvpLocalFighter,
   pvpScreenToWorld,
+  shouldUpdatePvpHud,
   stepPvpSimulation,
   triggerPvpAbility,
   triggerPvpRoll,
@@ -318,6 +321,12 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
   const inputSeqRef = useRef(0);
   const lastSendTimeRef = useRef(0);
   const lastHudSyncRef = useRef(0);
+  const debugHudRef = useRef<HTMLDivElement | null>(null);
+  const fpsFramesRef = useRef(0);
+  const fpsLastSampleRef = useRef(performance.now());
+  const fpsValueRef = useRef(60);
+  const pingMsRef = useRef<number | null>(null);
+  const lastPingSendRef = useRef(0);
   const shakeTraumaRef = useRef(0);
   const screenShakeRef = useRef(screenShake);
   screenShakeRef.current = screenShake;
@@ -363,6 +372,7 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
       rematchGuestReady: false,
     };
   });
+  const lastHudRef = useRef<ArenaHudView>(hud);
 
   useEffect(() => {
     if (isTouchDevice) setShowTouchControls(true);
@@ -433,14 +443,31 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
     const onArenaMsg = (e: Event) => {
       const msg = (e as CustomEvent<PvpWireMessage>).detail;
       if (!msg) return;
+
+      // Latency ping/pong strictly in refs (zero React re-renders)
+      if (msg.type === 'match:ping') {
+        net.sendFast({ type: 'match:pong', t: msg.t });
+        return;
+      }
+      if (msg.type === 'match:pong') {
+        const rtt = Math.max(0, Math.round(performance.now() - msg.t));
+        pingMsRef.current = rtt;
+        return;
+      }
+
       if (role === 'host') {
         if (msg.type === 'match:input') {
           remoteInputRef.current = msg.input;
           if (msg.pose) {
+            applyGuestPoseOnHost(stateRef.current, msg.pose);
             remoteTargetRef.current = { x: msg.pose.x, y: msg.pose.y, active: true };
           }
         } else if (msg.type === 'match:action') {
           remoteInputRef.current = msg.input;
+          if (msg.pose) {
+            applyGuestPoseOnHost(stateRef.current, msg.pose);
+            remoteTargetRef.current = { x: msg.pose.x, y: msg.pose.y, active: true };
+          }
           if (msg.action === 'roll') {
             triggerPvpRoll(stateRef.current, 'guest', msg.input, Boolean(guestLoadout.isMaster));
           } else {
@@ -452,9 +479,12 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
       } else {
         if (msg.type === 'match:snapshot') {
           const incoming = msg.state;
-          const prev = stateRef.current;
-          const roundChanged = incoming.roundNumber !== prev.roundNumber;
-          if (roundChanged) {
+          const merged = mergeHostSnapshotForGuest(
+            stateRef.current,
+            incoming,
+            hostVisualPosRef.current,
+          );
+          if (merged.roundChanged) {
             seenFloatIdsRef.current.clear();
             seenBurstIdsRef.current.clear();
             floatsRef.current = [];
@@ -463,62 +493,18 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
             guestVisualPosRef.current = { x: incoming.guest.x, y: incoming.guest.y };
             hostVisualPosRef.current = { x: incoming.host.x, y: incoming.host.y };
             remoteTargetRef.current = { x: incoming.host.x, y: incoming.host.y, active: true };
-            stateRef.current = incoming;
           } else {
-            // Smooth interpolation target for opponent (Host)
+            // ONLY update remote opponent (Host) interpolation target — never Guest's own x/y!
             remoteTargetRef.current = { x: incoming.host.x, y: incoming.host.y, active: true };
-
-            // Keep Guest's predicted local position/animation unless drift is large (e.g. blink/pull/stun/knockback)
-            const localGuest = prev.guest;
-            const drift = Math.hypot(incoming.guest.x - localGuest.x, incoming.guest.y - localGuest.y);
-            const hardSync =
-              incoming.phase !== 'fighting' ||
-              drift > 88 ||
-              incoming.guest.freezeTimer > 0 ||
-              incoming.guest.gravityLockTimer > 0 ||
-              Math.abs(incoming.guest.hp - localGuest.hp) > 0 && drift > 28;
-
-            const mergedGuest: PvpFighterState = hardSync
-              ? incoming.guest
-              : {
-                  ...incoming.guest,
-                  x: localGuest.x + (incoming.guest.x - localGuest.x) * 0.14,
-                  y: localGuest.y + (incoming.guest.y - localGuest.y) * 0.14,
-                  vx: localGuest.vx,
-                  vy: localGuest.vy,
-                  facing: localGuest.facing,
-                  walkDist: localGuest.walkDist,
-                  rollTimer: Math.max(incoming.guest.rollTimer, localGuest.rollTimer),
-                  rollDirX: localGuest.rollTimer > 0 ? localGuest.rollDirX : incoming.guest.rollDirX,
-                  rollDirY: localGuest.rollTimer > 0 ? localGuest.rollDirY : incoming.guest.rollDirY,
-                  swingTimer: Math.max(incoming.guest.swingTimer, localGuest.swingTimer),
-                  swingDuration:
-                    localGuest.swingTimer > 0 ? localGuest.swingDuration : incoming.guest.swingDuration,
-                  swingAngle:
-                    localGuest.swingTimer > 0 ? localGuest.swingAngle : incoming.guest.swingAngle,
-                  swingCooldown: Math.max(localGuest.swingCooldown, incoming.guest.swingCooldown * 0.5),
-                  dashTimer: Math.max(incoming.guest.dashTimer, localGuest.dashTimer),
-                  dashDirX: localGuest.dashTimer > 0 ? localGuest.dashDirX : incoming.guest.dashDirX,
-                  dashDirY: localGuest.dashTimer > 0 ? localGuest.dashDirY : incoming.guest.dashDirY,
-                };
-
-            stateRef.current = {
-              ...incoming,
-              host: {
-                ...incoming.host,
-                x: hostVisualPosRef.current.x,
-                y: hostVisualPosRef.current.y,
-              },
-              guest: mergedGuest,
-            };
           }
+          stateRef.current = merged.state;
           consumeEventsIntoFx(incoming);
         }
       }
     };
     window.addEventListener('hh-pvp-msg', onArenaMsg);
     return () => window.removeEventListener('hh-pvp-msg', onArenaMsg);
-  }, [role, hostLoadout, guestLoadout]);
+  }, [role, hostLoadout, guestLoadout, net]);
 
   const buildFreshLocalInput = (): PvpInputState => {
     const s = stateRef.current;
@@ -1322,29 +1308,51 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
         renderArena(s, dt);
       }
 
-      if (now - lastHudSyncRef.current >= 70) {
+      // Update rolling FPS & send periodic Ping strictly via refs / direct DOM (0 React re-renders)
+      fpsFramesRef.current += 1;
+      const fpsElapsed = now - fpsLastSampleRef.current;
+      if (fpsElapsed >= 250) {
+        fpsValueRef.current = Math.round((fpsFramesRef.current * 1000) / fpsElapsed);
+        fpsFramesRef.current = 0;
+        fpsLastSampleRef.current = now;
+        if (debugHudRef.current) {
+          const pingLabel = pingMsRef.current !== null ? `${pingMsRef.current}ms` : '--ms';
+          debugHudRef.current.textContent = `${fpsValueRef.current} FPS · ${pingLabel}`;
+        }
+      }
+      if (now - lastPingSendRef.current >= 1000) {
+        lastPingSendRef.current = now;
+        net.sendFast({ type: 'match:ping', t: now });
+      }
+
+      // Only trigger React setState when HP, round, phase, statuses, rematch, or displayed countdown/cooldown changes
+      if (now - lastHudSyncRef.current >= 60) {
         lastHudSyncRef.current = now;
-        const s = stateRef.current;
-        const me = role === 'host' ? s.host : s.guest;
-        setHud({
-          phase: s.phase,
-          roundNumber: s.roundNumber,
-          hostWins: s.hostWins,
-          guestWins: s.guestWins,
-          roundWinner: s.roundWinner,
-          matchWinner: s.matchWinner,
-          phaseTimer: s.phaseTimer,
-          hostHp: Math.ceil(s.host.hp),
-          hostMaxHp: s.host.maxHp,
-          guestHp: Math.ceil(s.guest.hp),
-          guestMaxHp: s.guest.maxHp,
+        const cur = stateRef.current;
+        const me = role === 'host' ? cur.host : cur.guest;
+        const nextHud: ArenaHudView = {
+          phase: cur.phase,
+          roundNumber: cur.roundNumber,
+          hostWins: cur.hostWins,
+          guestWins: cur.guestWins,
+          roundWinner: cur.roundWinner,
+          matchWinner: cur.matchWinner,
+          phaseTimer: cur.phaseTimer,
+          hostHp: Math.ceil(cur.host.hp),
+          hostMaxHp: cur.host.maxHp,
+          guestHp: Math.ceil(cur.guest.hp),
+          guestMaxHp: cur.guest.maxHp,
           myRollCd: me.rollCooldown,
           myAbilityCd: me.abilityCooldown,
-          hostStatuses: fighterStatuses(s.host),
-          guestStatuses: fighterStatuses(s.guest),
-          rematchHostReady: s.rematchHostReady,
-          rematchGuestReady: s.rematchGuestReady,
-        });
+          hostStatuses: fighterStatuses(cur.host),
+          guestStatuses: fighterStatuses(cur.guest),
+          rematchHostReady: cur.rematchHostReady,
+          rematchGuestReady: cur.rematchGuestReady,
+        };
+        if (shouldUpdatePvpHud(lastHudRef.current, nextHud)) {
+          lastHudRef.current = nextHud;
+          setHud(nextHud);
+        }
       }
 
       rafId = requestAnimationFrame(tick);
@@ -1586,6 +1594,15 @@ export const PvpArena: React.FC<PvpArenaProps> = ({
             <span className="hidden sm:inline">Exit</span>
           </button>
         </div>
+      </div>
+
+      {/* Tiny zero-re-render FPS & Ping debug counter */}
+      <div
+        ref={debugHudRef}
+        data-testid="pvp-debug-hud"
+        className="fixed left-2.5 top-[68px] sm:top-[76px] z-20 pointer-events-none rounded bg-black/55 border border-white/15 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wide text-emerald-300"
+      >
+        60 FPS · --ms
       </div>
 
       {/* Countdown Overlay */}

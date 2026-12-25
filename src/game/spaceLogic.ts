@@ -72,12 +72,12 @@ export function getSpaceDifficultyMult(
   // Baseline starter/early gear is ~45-60 power; endgame/celestial gear reaches ~180-400+
   const gearDelta = Math.max(0, powerLevel - 50);
   const hpMult = Number(
-    (0.85 + gearDelta * 0.014 + Math.min(1.6, distFromOrigin * 0.11)).toFixed(3),
+    (0.8 + gearDelta * 0.01 + Math.min(1.3, distFromOrigin * 0.085)).toFixed(3),
   );
   const dmgMult = Number(
-    (0.85 + gearDelta * 0.0045 + Math.min(0.65, distFromOrigin * 0.06)).toFixed(3),
+    (0.8 + gearDelta * 0.0032 + Math.min(0.5, distFromOrigin * 0.045)).toFixed(3),
   );
-  return { hpMult: Math.max(0.75, hpMult), dmgMult: Math.max(0.75, dmgMult) };
+  return { hpMult: Math.max(0.7, hpMult), dmgMult: Math.max(0.7, dmgMult) };
 }
 
 /**
@@ -599,19 +599,19 @@ export function getAmethystOrbWorldPos(
 }
 
 /**
- * Generates radial shrapnel projectiles when an orbiting Amethyst item explodes after 3 hits.
- * Beta Amethyst stars spawn more shrapnels that glow and track/home onto enemies.
+ * Generates radial shrapnel projectiles when an orbiting Amethyst item explodes on hit.
+ * Each shrapnel deals 0.2x the weapon's base damage. Beta Amethyst stars spawn homing glowing shrapnel.
  */
 export function spawnAmethystShrapnel(
   x: number,
   y: number,
   isStar: boolean,
-  baseDamage: number,
+  weaponBaseDamage: number,
   nextId: () => number,
 ): AmethystShrapnel[] {
   const count = isStar ? BETA_AMETHYST_SHRAPNEL_COUNT : AMETHYST_SHRAPNEL_COUNT;
   const speed = isStar ? 275 : 240;
-  const dmg = Math.max(6, Math.round(baseDamage * (isStar ? 1.55 : 1.0)));
+  const dmg = Math.max(1, Math.round(weaponBaseDamage * 0.2));
   const maxLife = isStar ? 1.6 : 0.72;
   const color = isStar ? '#fef08a' : '#d8b4fe';
   const out: AmethystShrapnel[] = [];
@@ -647,7 +647,7 @@ export function hitAmethystOrb(
   orbX: number,
   orbY: number,
   weaponDamage: number,
-  gemLevel: number,
+  _gemLevel: number,
   nextId: () => number,
 ): OrbHitResult {
   const idx = orbs.findIndex((o) => o.id === orbId);
@@ -655,8 +655,7 @@ export function hitAmethystOrb(
     return { survivingOrbs: orbs, exploded: false, contactDamage: 0, shrapnel: [] };
   }
   const orb = orbs[idx];
-  const dmgMult = 0.55 + Math.max(1, gemLevel) * 0.22;
-  const contactDamage = Math.max(5, Math.round(weaponDamage * dmgMult * (orb.isStar ? 1.35 : 1.0)));
+  const contactDamage = Math.max(1, Math.round(weaponDamage * 0.8));
   const nextHits = orb.hits + 1;
 
   if (nextHits >= orb.maxHits) {
@@ -665,7 +664,7 @@ export function hitAmethystOrb(
       orbX,
       orbY,
       orb.isStar,
-      Math.max(10, Math.round(weaponDamage * (0.7 + gemLevel * 0.28))),
+      weaponDamage,
       nextId,
     );
     return { survivingOrbs, exploded: true, contactDamage, shrapnel };

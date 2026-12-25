@@ -48,7 +48,7 @@ import {
 } from './game/data';
 import { detectTouchMobileDevice } from './game/device';
 import { GameEngine } from './game/engine';
-import { DEFAULT_FORGE_UPGRADES } from './game/logic';
+import { DEFAULT_FORGE_UPGRADES, isNameChangeAllowed } from './game/logic';
 import {
   buildPvpLoadout,
   canStartPvpMatch,
@@ -153,6 +153,7 @@ export default function App() {
       return 'Blacksmith';
     }
   });
+  const [nameError, setNameError] = useState<string | null>(null);
   const [pvpRole, setPvpRole] = useState<PvpNetRole | null>(null);
   const [pvpStatus, setPvpStatus] = useState<PvpConnectionStatus>('idle');
   const [pvpStatusDetail, setPvpStatusDetail] = useState('');
@@ -289,10 +290,16 @@ export default function App() {
     proposerId: string,
     proposerName: string,
   ) => {
+    if (coopVoteRef.current) return;
     const ids = coopMembersRef.current.map((m) => m.id);
     if (ids.length <= 1) {
-      if (kind === 'descend') engineRef.current?.enterCaveCoop(targetDepth, seed);
-      else engineRef.current?.enterDungeonCoop(seed);
+      if (kind === 'enter_cave' || kind === 'descend') {
+        engineRef.current?.enterCaveCoop(targetDepth, seed);
+      } else if (kind === 'enter_space') {
+        engineRef.current?.enterSpaceCoop(seed);
+      } else {
+        engineRef.current?.enterDungeonCoop(seed);
+      }
       return;
     }
     const vote = createCoopVote({
@@ -332,8 +339,13 @@ export default function App() {
         seed: next.seed,
       });
       if (!markEventSeen(eventId)) {
-        if (next.kind === 'descend') engineRef.current?.enterCaveCoop(next.targetDepth, next.seed);
-        else engineRef.current?.enterDungeonCoop(next.seed);
+        if (next.kind === 'enter_cave' || next.kind === 'descend') {
+          engineRef.current?.enterCaveCoop(next.targetDepth, next.seed);
+        } else if (next.kind === 'enter_space') {
+          engineRef.current?.enterSpaceCoop(next.seed);
+        } else {
+          engineRef.current?.enterDungeonCoop(next.seed);
+        }
       }
       setCoopOpen(false);
     } else if (outcome === 'declined' || outcome === 'expired') {
@@ -400,11 +412,51 @@ export default function App() {
           setCoopMembers(msg.members);
           if (msg.roomCode) setCoopRoomCode(msg.roomCode);
         } else if (msg.type === 'coop:pose') {
-          const name = coopMembersRef.current.find((m) => m.id === msg.pose.id)?.name;
-          engine?.upsertRemotePeerPose(msg.pose, name);
-          // Keep roster summary fresh for zone/HP/forging indicator
-          setCoopMembers((prev) =>
-            prev.map((m) =>
+          const member = coopMembersRef.current.find((m) => m.id === msg.pose.id);
+          engine?.upsertRemotePeerPose(msg.pose, member?.name);
+          // Safety net: if a Guest is inside the same cave depth as the Host with a different seed, resync immediately.
+          if (
+            coopRoleRef.current === 'guest' &&
+            member?.isHost &&
+            msg.pose.zone === 'cave' &&
+            typeof msg.pose.caveSeed === 'number' &&
+            msg.pose.caveSeed > 0 &&
+            engine &&
+            engine.getCurrentCaveDepth() === msg.pose.depth &&
+            engine.getCurrentCaveSeed() !== msg.pose.caveSeed
+          ) {
+            engine.enterCaveCoop(msg.pose.depth, msg.pose.caveSeed);
+          }
+          // Safety net: if a Guest is inside Space with the Host on a different spaceSeed, resync immediately.
+          if (
+            coopRoleRef.current === 'guest' &&
+            member?.isHost &&
+            msg.pose.zone === 'space' &&
+            typeof msg.pose.spaceSeed === 'number' &&
+            msg.pose.spaceSeed > 0 &&
+            engine &&
+            engine.getCurrentSpaceSeed() > 0 &&
+            engine.getCurrentSpaceSeed() !== msg.pose.spaceSeed
+          ) {
+            engine.enterSpaceCoop(msg.pose.spaceSeed);
+          }
+          // Only trigger React state update when summary fields actually change (avoids 20Hz re-renders)
+          const luckChanged =
+            typeof msg.pose.luckBonus === 'number' &&
+            Math.abs((member?.luckBonus ?? 0) - msg.pose.luckBonus) > 0.001;
+          const toolChanged =
+            msg.pose.activeTool !== undefined && member?.activeTool !== msg.pose.activeTool;
+          if (
+            member &&
+            (member.zone !== msg.pose.zone ||
+              member.depth !== msg.pose.depth ||
+              member.hp !== msg.pose.hp ||
+              member.maxHp !== msg.pose.maxHp ||
+              member.isForging !== msg.pose.isForging ||
+              luckChanged ||
+              toolChanged)
+          ) {
+            const nextSummary = coopMembersRef.current.map((m) =>
               m.id === msg.pose.id
                 ? {
                     ...m,
@@ -413,10 +465,15 @@ export default function App() {
                     hp: msg.pose.hp,
                     maxHp: msg.pose.maxHp,
                     isForging: msg.pose.isForging,
+                    luckBonus: msg.pose.luckBonus ?? m.luckBonus,
+                    activeTool: msg.pose.activeTool ?? m.activeTool,
+                    weaponType: msg.pose.weaponType ?? m.weaponType,
                   }
                 : m,
-            ),
-          );
+            );
+            coopMembersRef.current = nextSummary;
+            setCoopMembers(nextSummary);
+          }
         } else if (msg.type === 'coop:forge') {
           if (!markEventSeen(msg.event.eventId)) {
             engine?.pushRemoteForgePopup(msg.event);
@@ -450,8 +507,13 @@ export default function App() {
           }
         } else if (msg.type === 'coop:vote_exec') {
           if (!markEventSeen(msg.eventId)) {
-            if (msg.kind === 'descend') engine?.enterCaveCoop(msg.targetDepth, msg.seed);
-            else engine?.enterDungeonCoop(msg.seed);
+            if (msg.kind === 'enter_cave' || msg.kind === 'descend') {
+              engine?.enterCaveCoop(msg.targetDepth, msg.seed);
+            } else if (msg.kind === 'enter_space') {
+              engine?.enterSpaceCoop(msg.seed);
+            } else {
+              engine?.enterDungeonCoop(msg.seed);
+            }
             setCoopOpen(false);
           }
         } else if (msg.type === 'coop:trade_open') {
@@ -692,7 +754,7 @@ export default function App() {
     }
     if (coopRoleRef.current === 'host') {
       startCoopVoteAsHost(
-        'descend',
+        'enter_cave',
         targetDepth,
         seed,
         coopSelfIdRef.current || 'host',
@@ -702,7 +764,7 @@ export default function App() {
     } else {
       coopNetRef.current?.broadcast({
         type: 'coop:vote_start',
-        kind: 'descend',
+        kind: 'enter_cave',
         targetDepth,
         seed,
         proposerId: coopSelfIdRef.current || 'guest',
@@ -936,7 +998,14 @@ export default function App() {
   };
 
   const handleUpdatePvpName = (name: string) => {
+    const check = isNameChangeAllowed(pvpPlayerName, name);
+    if (!check.ok) {
+      setNameError(check.reason ?? 'That name is reserved.');
+      return;
+    }
+    setNameError(null);
     setPvpPlayerName(name);
+    engineRef.current?.setPlayerName(name);
     try {
       localStorage.setItem('hearth_hollow_pvp_name', name);
     } catch {
@@ -1595,6 +1664,7 @@ export default function App() {
           guestLoadout={pvpGuestLoadout}
           noCheatsOnly={pvpNoCheatsOnly}
           onUpdatePlayerName={handleUpdatePvpName}
+          nameError={nameError}
           onHostDuel={handleHostDuel}
           onJoinDuel={handleJoinDuel}
           onToggleNoCheatsOnly={handleToggleNoCheatsOnly}
@@ -1624,6 +1694,7 @@ export default function App() {
       <CoopModal
         open={coopOpen}
         playerName={pvpPlayerName}
+        nameError={nameError}
         onChangePlayerName={handleUpdatePvpName}
         status={coopStatus}
         statusDetail={coopStatusDetail}

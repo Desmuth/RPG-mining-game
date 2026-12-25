@@ -125,6 +125,7 @@ import {
   getMaxForgeSlots,
   getMonsterEssenceDrop,
   getWeaponType,
+  canRedeemCodesForName,
   isFurnaceUnlocked,
   isGemSystemUnlocked,
   makeCosmicGear,
@@ -147,6 +148,7 @@ import { GAMEPLAY_CHEAT_CODES, lerpPvpValue } from './pvpLogic';
 import {
   applyTradeDelta,
   canEnterSpaceInCoop,
+  getAverageTeamLuck,
   getCoopMonsterHpMult,
   type CoopForgeEvent,
   type CoopForgeEventKind,
@@ -193,6 +195,7 @@ import type {
   SaveSlotSummary,
   SocketGem,
   ToolSlot,
+  WeaponType,
   ZoneKind,
 } from './types';
 
@@ -258,6 +261,12 @@ interface RemotePeerRenderState {
   hp: number;
   maxHp: number;
   isForging: boolean;
+  activeTool: 'weapon' | 'pickaxe';
+  weaponType: WeaponType;
+  pickaxeColor: string;
+  pickaxeAccent: string;
+  isPickaxeCosmic: boolean;
+  isPickaxeCelestial: boolean;
   swingActive: boolean;
   swingAngle: number;
   rollActive: boolean;
@@ -420,6 +429,16 @@ export class GameEngine {
   private forgePopups: RemoteForgePopup[] = [];
   private coopCallbacks: CoopEngineCallbacks | null = null;
   private nextForgePopupId = 1;
+  private coopCaveVoteCooldown = 0;
+  private playerName = (() => {
+    try {
+      return typeof localStorage !== 'undefined'
+        ? localStorage.getItem('hearth_hollow_pvp_name') || 'Blacksmith'
+        : 'Blacksmith';
+    } catch {
+      return 'Blacksmith';
+    }
+  })();
 
   // Player
   private px = 12 * TILE_SIZE;
@@ -1176,6 +1195,12 @@ export class GameEngine {
       existing.hp = pose.hp;
       existing.maxHp = pose.maxHp;
       existing.isForging = pose.isForging;
+      existing.activeTool = pose.activeTool ?? existing.activeTool ?? 'weapon';
+      existing.weaponType = pose.weaponType ?? existing.weaponType ?? 'sword';
+      existing.pickaxeColor = pose.pickaxeColor ?? existing.pickaxeColor ?? '#94a3b8';
+      existing.pickaxeAccent = pose.pickaxeAccent ?? existing.pickaxeAccent ?? '#e2e8f0';
+      existing.isPickaxeCosmic = Boolean(pose.isPickaxeCosmic);
+      existing.isPickaxeCelestial = Boolean(pose.isPickaxeCelestial);
       existing.swingActive = pose.swingActive;
       existing.swingAngle = pose.swingAngle;
       existing.rollActive = pose.rollActive;
@@ -1203,6 +1228,12 @@ export class GameEngine {
         hp: pose.hp,
         maxHp: pose.maxHp,
         isForging: pose.isForging,
+        activeTool: pose.activeTool ?? summary?.activeTool ?? 'weapon',
+        weaponType: pose.weaponType ?? summary?.weaponType ?? 'sword',
+        pickaxeColor: pose.pickaxeColor ?? summary?.pickaxeColor ?? '#94a3b8',
+        pickaxeAccent: pose.pickaxeAccent ?? summary?.pickaxeAccent ?? '#e2e8f0',
+        isPickaxeCosmic: Boolean(pose.isPickaxeCosmic),
+        isPickaxeCelestial: Boolean(pose.isPickaxeCelestial),
         swingActive: pose.swingActive,
         swingAngle: pose.swingAngle,
         rollActive: pose.rollActive,
@@ -1221,11 +1252,40 @@ export class GameEngine {
     this.remotePeers.delete(peerId);
   }
 
+  public setPlayerName(name: string): void {
+    this.playerName = name.trim().slice(0, 18) || 'Blacksmith';
+  }
+
+  public getEffectiveLuckBonus(): number {
+    const localLuck = this.getRaceBonuses().luckBonus;
+    if (this.coopTeamSize <= 1 || this.coopMembers.length <= 1) {
+      return localLuck;
+    }
+    const lucks = this.coopMembers.map((m) =>
+      m.id === this.coopLocalId ? localLuck : (m.luckBonus ?? 0),
+    );
+    return getAverageTeamLuck(lucks, localLuck);
+  }
+
+  public getCurrentCaveSeed(): number {
+    return this.zone === 'cave' ? this.runSeed : 0;
+  }
+
+  public getCurrentCaveDepth(): number {
+    return this.zone === 'cave' ? this.depth : 0;
+  }
+
+  public getCurrentSpaceSeed(): number {
+    return this.zone === 'space' ? this.spaceWorldSeed : 0;
+  }
+
   public getLocalCoopPoseSnapshot(playerId: string): CoopPoseSnapshot {
     return {
       id: playerId,
       zone: this.zone,
       depth: this.depth,
+      caveSeed: this.zone === 'cave' ? this.runSeed : undefined,
+      spaceSeed: this.zone === 'space' ? this.spaceWorldSeed : undefined,
       x: Math.round(this.px * 10) / 10,
       y: Math.round(this.py * 10) / 10,
       facing: this.pFacing >= 0 ? 1 : -1,
@@ -1233,6 +1293,13 @@ export class GameEngine {
       hp: Math.round(this.hp),
       maxHp: Math.round(this.maxHp),
       isForging: this.forgeOpen || this.furnaceOpen,
+      luckBonus: Math.round(this.getRaceBonuses().luckBonus * 1000) / 1000,
+      activeTool: this.activeTool,
+      weaponType: getWeaponType(this.weapon),
+      pickaxeColor: this.pickaxe.color,
+      pickaxeAccent: this.pickaxe.accentColor,
+      isPickaxeCosmic: Boolean(this.pickaxe.isCosmic),
+      isPickaxeCelestial: Boolean(this.pickaxe.isCelestial),
       swingActive: this.swingTimer > 0,
       swingAngle: Math.round(this.swingAngle * 100) / 100,
       rollActive: this.rollTimer > 0,
@@ -1259,11 +1326,16 @@ export class GameEngine {
       maxHp: Math.round(this.maxHp),
       isHost,
       isForging: this.forgeOpen || this.furnaceOpen,
+      luckBonus: Math.round(this.getRaceBonuses().luckBonus * 1000) / 1000,
+      activeTool: this.activeTool,
       armorColor: this.armor.color,
       armorAccent: this.armor.accentColor,
       weaponColor: this.weapon.color,
       weaponAccent: this.weapon.accentColor,
       weaponName: this.weapon.name,
+      weaponType: getWeaponType(this.weapon),
+      pickaxeColor: this.pickaxe.color,
+      pickaxeAccent: this.pickaxe.accentColor,
       isCosmic: Boolean(this.weapon.isCosmic || this.armor.isCosmic),
       isCelestial: Boolean(this.weapon.isCelestial || this.armor.isCelestial),
     };
@@ -1304,13 +1376,20 @@ export class GameEngine {
     this.enterCave(depth, seed);
   }
 
-  public enterDungeonCoop(_seed: number): void {
+  public enterDungeonCoop(seed: number): void {
     if (this.zone === 'cave' && this.caveGrid) {
       this.enterSecretDungeon();
     } else {
-      this.enterCave(this.depth || 1);
+      this.enterCave(this.depth || 1, seed);
       this.enterSecretDungeon();
     }
+  }
+
+  public enterSpaceCoop(seed: number): void {
+    if (this.phase === 'title') {
+      this.phase = 'playing';
+    }
+    this.enterSpace(undefined, seed);
   }
 
   public grantCoopLoot(share: CoopLootShare, sourceLabel: string): void {
@@ -1807,6 +1886,18 @@ export class GameEngine {
   }
 
   public redeemCode(rawCode: string): RedeemCodeResult {
+    if (!canRedeemCodesForName(this.playerName)) {
+      return {
+        ok: false,
+        code: rawCode.trim().toUpperCase(),
+        nextStash: this.stash,
+        nextSettings: this.settings,
+        nextGems: this.gems,
+        nextEssences: this.essences,
+        nextMaxDepthReached: this.stats.maxDepthReached,
+        message: 'Codes are locked to the creator.',
+      };
+    }
     const res = redeemSecretCode(rawCode, this.stash, this.settings, {
       gems: this.gems,
       essences: this.essences,
@@ -2500,16 +2591,19 @@ export class GameEngine {
     }
   }
 
-  private enterSpace(spawnAt?: { x: number; y: number }): void {
+  private enterSpace(spawnAt?: { x: number; y: number }, forcedSeed?: number): void {
     const coopCheck = canEnterSpaceInCoop(this.coopTeamSize);
     if (!coopCheck.ok) {
       sound.playMineHit(false);
-      this.showToast(coopCheck.reason ?? 'You cannot enter Space as a team!');
+      this.showToast(coopCheck.reason ?? 'Cannot enter Space right now.');
       return;
     }
-    // Every fresh trip into Space from the surface regenerates a brand-new world!
+    // Every fresh trip into Space from the surface regenerates a brand-new world (or uses shared co-op seed)!
     if (!spawnAt) {
-      this.spaceWorldSeed = Math.floor(Math.random() * 2_000_000_000) + 1;
+      this.spaceWorldSeed =
+        typeof forcedSeed === 'number' && forcedSeed > 0
+          ? forcedSeed
+          : Math.floor(Math.random() * 2_000_000_000) + 1;
       this.spaceMinedAsteroidIds.clear();
       this.spaceKilledEnemyIds.clear();
       this.spaceClearedShipKeys.clear();
@@ -2620,13 +2714,14 @@ export class GameEngine {
           });
         }
 
-        // Aliens & occasional Space Boss (scaled by equipped gear power level + distance)
+        // Aliens & occasional Space Boss (scaled by equipped gear power level + distance + team size)
         const diff = getSpaceDifficultyMult(powerLevel, Math.hypot(cx, cy));
+        const coopSpaceHpMult = getCoopMonsterHpMult(this.coopTeamSize);
         for (const sp of bp.enemies) {
           if (this.spaceKilledEnemyIds.has(sp.id)) continue;
           const cfg = ENEMY_CONFIGS[sp.kind];
           const eid = this.nextEntityId++;
-          const hp = Math.round(cfg.maxHp * diff.hpMult * (sp.isBoss ? 1.25 : 1));
+          const hp = Math.round(cfg.maxHp * diff.hpMult * coopSpaceHpMult * (sp.isBoss ? 1.25 : 1));
           this.enemies.push({
             id: eid,
             kind: sp.kind,
@@ -2983,7 +3078,7 @@ export class GameEngine {
     const generated = generateCaveFloor(
       clampedDepth,
       this.runSeed,
-      this.getRaceBonuses().luckBonus,
+      this.getEffectiveLuckBonus(),
     );
     const coopHpMult = getCoopMonsterHpMult(this.coopTeamSize);
     if (coopHpMult > 1) {
@@ -3424,6 +3519,20 @@ export class GameEngine {
         this.py - (CAVE_MOUTH_TILE.y * TILE_SIZE + 16),
       );
       if (distCave < 60) {
+        if (this.coopTeamSize > 1 && this.coopCallbacks?.onRequestVote) {
+          if (this.coopCaveVoteCooldown <= 0) {
+            this.coopCaveVoteCooldown = 2.5;
+            this.coopCallbacks.onRequestVote(
+              'enter_cave',
+              this.entryDepth,
+              (Date.now() & 0xffffff) + this.entryDepth * 313,
+            );
+            this.showToast(
+              `Vote started: Waiting for teammates to enter Cave (Depth ${this.entryDepth})...`,
+            );
+          }
+          return;
+        }
         this.enterCave(this.entryDepth);
         return;
       }
@@ -3434,6 +3543,18 @@ export class GameEngine {
           this.py - CHIMNEY_WORLD_POS.y,
         );
         if (distPortal < CHIMNEY_PORTAL_RADIUS + 18) {
+          if (this.coopTeamSize > 1 && this.coopCallbacks?.onRequestVote) {
+            if (this.coopCaveVoteCooldown <= 0) {
+              this.coopCaveVoteCooldown = 2.5;
+              this.coopCallbacks.onRequestVote(
+                'enter_space',
+                1,
+                Math.floor(Math.random() * 2_000_000_000) + 1,
+              );
+              this.showToast('Vote started: Waiting for teammates to enter Space...');
+            }
+            return;
+          }
           this.enterSpace();
           return;
         }
@@ -3751,7 +3872,29 @@ export class GameEngine {
     if (this.zone === 'surface') {
       const caveMouthX = CAVE_MOUTH_TILE.x * TILE_SIZE + 16;
       const caveMouthY = CAVE_MOUTH_TILE.y * TILE_SIZE + 16;
-      if (Math.hypot(this.px - caveMouthX, this.py - caveMouthY) < 20) {
+      const distToMouth = Math.hypot(this.px - caveMouthX, this.py - caveMouthY);
+      if (distToMouth < 20) {
+        if (this.coopTeamSize > 1 && this.coopCallbacks?.onRequestVote) {
+          const safeDist = Math.max(0.01, distToMouth);
+          const nx = distToMouth > 0.01 ? (this.px - caveMouthX) / safeDist : -1;
+          const ny = distToMouth > 0.01 ? (this.py - caveMouthY) / safeDist : 0.3;
+          this.px = caveMouthX + nx * 26;
+          this.py = caveMouthY + ny * 26;
+          this.pvx = 0;
+          this.pvy = 0;
+          if (this.coopCaveVoteCooldown <= 0) {
+            this.coopCaveVoteCooldown = 2.5;
+            this.coopCallbacks.onRequestVote(
+              'enter_cave',
+              this.entryDepth,
+              (Date.now() & 0xffffff) + this.entryDepth * 313,
+            );
+            this.showToast(
+              `Vote started: Waiting for teammates to enter Cave (Depth ${this.entryDepth})...`,
+            );
+          }
+          return;
+        }
         this.enterCave(this.entryDepth);
         return;
       }
@@ -5726,6 +5869,50 @@ export class GameEngine {
       }
 
       if (!pr.fromPlayer) {
+        // Amethyst / Beta Amethyst orbiting meteors & stars can block enemy projectiles (counts as 1 hit)
+        if (this.weapon.infusedGem?.type === 'amethyst' && this.amethystOrbs.length > 0) {
+          let blocked = false;
+          for (const orb of [...this.amethystOrbs]) {
+            const pos = getAmethystOrbWorldPos(this.px, this.py, orb, AMETHYST_RING_RADIUS);
+            const orbHitRadius = orb.isStar ? 16 : 14;
+            if (Math.hypot(pos.x - pr.x, pos.y - pr.y) <= orbHitRadius + pr.radius) {
+              const res = hitAmethystOrb(
+                this.amethystOrbs,
+                orb.id,
+                pos.x,
+                pos.y,
+                this.weapon.damage || 16,
+                this.weapon.infusedGem.level ?? 1,
+                () => this.nextEntityId++,
+              );
+              this.amethystOrbs = res.survivingOrbs;
+              this.spawnBurst(
+                pr.x,
+                pr.y,
+                res.exploded ? 14 : 8,
+                orb.isStar ? '#fef08a' : '#c084fc',
+                '#ffffff',
+              );
+              this.spawnFloatingText(
+                pos.x,
+                pos.y - 12,
+                'BLOCK!',
+                orb.isStar ? '#fde047' : '#d8b4fe',
+              );
+              if (res.exploded) {
+                sound.playEnemyHit(true);
+                this.amethystShrapnels.push(...res.shrapnel);
+              } else {
+                sound.playEnemyHit(false);
+              }
+              this.projectiles.splice(i, 1);
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) continue;
+        }
+
         const dx = this.px - pr.x;
         const dy = this.py - pr.y;
         if (Math.hypot(dx, dy) < this.pRadius + pr.radius) {
@@ -7613,12 +7800,6 @@ export class GameEngine {
           ctx.fillStyle = orb.kind === 'meteor' ? '#e879f9' : '#e2e8f0';
           ctx.fillRect(-2, -2, 3, 3);
         }
-        // Remaining hit pips (3 max)
-        const left = orb.maxHits - orb.hits;
-        for (let h = 0; h < orb.maxHits; h++) {
-          ctx.fillStyle = h < left ? (orb.isStar ? '#fde047' : '#d8b4fe') : '#1e1b4b';
-          ctx.fillRect(-5 + h * 4, 8, 2.5, 2);
-        }
         ctx.restore();
       }
       ctx.restore();
@@ -7963,6 +8144,162 @@ export class GameEngine {
       }
       ctx.fillStyle = gemColor;
       ctx.fillRect(13, -2, 3, 4);
+    }
+    ctx.restore();
+  }
+
+  private drawSimpleTool(
+    ctx: CanvasRenderingContext2D,
+    angle: number,
+    isPick: boolean,
+    wt: WeaponType | null,
+    color: string,
+    accent: string,
+  ): void {
+    ctx.save();
+    ctx.rotate(angle);
+    // Wooden or golden master handle
+    ctx.fillStyle = wt === 'master' ? '#fef08a' : '#78350f';
+    const handleLen = wt === 'greataxe' || wt === 'master' ? 22 : wt === 'dagger' ? 10 : 14;
+    ctx.fillRect(6, -1.5, handleLen, 3);
+
+    if (isPick) {
+      ctx.fillStyle = '#27272a';
+      ctx.fillRect(15, -3.2, 4, 6.4);
+      ctx.fillStyle = accent;
+      ctx.fillRect(15.6, -2.2, 2.8, 4.4);
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.moveTo(19, -3.8);
+      ctx.quadraticCurveTo(22.5, -9, 13.8, -14.8);
+      ctx.quadraticCurveTo(17.2, -9.2, 16, -2.5);
+      ctx.lineTo(16, 2.5);
+      ctx.quadraticCurveTo(17.2, 9.2, 13.8, 14.8);
+      ctx.quadraticCurveTo(22.5, 9, 19, 3.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(18.5, -3);
+      ctx.quadraticCurveTo(21.4, -7.8, 14.6, -13.2);
+      ctx.quadraticCurveTo(17.4, -8.2, 16.4, -2);
+      ctx.lineTo(16.4, 2);
+      ctx.quadraticCurveTo(17.4, 8.2, 14.6, 13.2);
+      ctx.quadraticCurveTo(21.4, 7.8, 18.5, 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.moveTo(18.2, -2.8);
+      ctx.quadraticCurveTo(20.9, -7.2, 14.9, -12.6);
+      ctx.quadraticCurveTo(19.2, -7.2, 17.5, -2);
+      ctx.lineTo(17.5, 2);
+      ctx.quadraticCurveTo(19.2, 7.2, 14.9, 12.6);
+      ctx.quadraticCurveTo(20.9, 7.2, 18.2, 2.8);
+      ctx.closePath();
+      ctx.fill();
+    } else if (wt === 'greataxe') {
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.moveTo(22.2, -2.2);
+      ctx.quadraticCurveTo(20.8, -9.2, 16.5, -13.2);
+      ctx.quadraticCurveTo(24.8, -16.8, 32.8, -13.2);
+      ctx.quadraticCurveTo(28.5, -9.2, 27.2, -2.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(22.2, 2.2);
+      ctx.quadraticCurveTo(20.8, 9.2, 16.5, 13.2);
+      ctx.quadraticCurveTo(24.8, 16.8, 32.8, 13.2);
+      ctx.quadraticCurveTo(28.5, 9.2, 27.2, 2.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(22.8, -2.8);
+      ctx.quadraticCurveTo(21.5, -8.8, 17.8, -12.4);
+      ctx.quadraticCurveTo(24.8, -15.4, 31.6, -12.4);
+      ctx.quadraticCurveTo(27.8, -8.8, 26.5, -2.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(22.8, 2.8);
+      ctx.quadraticCurveTo(21.5, 8.8, 17.8, 12.4);
+      ctx.quadraticCurveTo(24.8, 15.4, 31.6, 12.4);
+      ctx.quadraticCurveTo(27.8, 8.8, 26.5, 2.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.fillRect(23.5, -2.5, 3, 5);
+    } else if (wt === 'katana') {
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(14, -3.8, 1.5, 7.6);
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.moveTo(15.5, -2.2);
+      ctx.quadraticCurveTo(26, -3.4, 36, -1);
+      ctx.lineTo(33.5, 1.8);
+      ctx.quadraticCurveTo(25, 0.2, 15.5, 1.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(16, -1.6);
+      ctx.quadraticCurveTo(26, -2.6, 34.8, -0.6);
+      ctx.lineTo(32.8, 1.1);
+      ctx.quadraticCurveTo(25, -0.2, 16, 1.1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.fillRect(18, -1.5, 14, 1);
+    } else if (wt === 'dagger') {
+      ctx.fillStyle = accent;
+      ctx.fillRect(11.4, -3.2, 1.4, 6.4);
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.moveTo(13, -2.4);
+      ctx.lineTo(19, -2.4);
+      ctx.lineTo(24.5, 0);
+      ctx.lineTo(19, 2.4);
+      ctx.lineTo(13, 2.4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(13.5, -1.6);
+      ctx.lineTo(18.8, -1.6);
+      ctx.lineTo(23.2, 0);
+      ctx.lineTo(18.8, 1.6);
+      ctx.lineTo(13.5, 1.6);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Sword (and golden-hilted Master blade)
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(13, -5.2, 3, 10.4);
+      ctx.fillStyle = wt === 'master' ? '#facc15' : accent;
+      ctx.fillRect(13.5, -4.2, 2, 8.4);
+      const tipX = wt === 'master' ? 39 : 34.5;
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.moveTo(15, -3.2);
+      ctx.lineTo(tipX - 6.5, -3.2);
+      ctx.lineTo(tipX, 0);
+      ctx.lineTo(tipX - 6.5, 3.2);
+      ctx.lineTo(15, 3.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(15.5, -2.3);
+      ctx.lineTo(tipX - 6.8, -2.3);
+      ctx.lineTo(tipX - 1.5, 0);
+      ctx.lineTo(tipX - 6.8, 2.3);
+      ctx.lineTo(15.5, 2.3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.fillRect(16, -1.6, tipX - 24, 1.2);
     }
     ctx.restore();
   }
@@ -8386,6 +8723,9 @@ export class GameEngine {
   }
 
   private updateCoopVisuals(dt: number): void {
+    if (this.coopCaveVoteCooldown > 0) {
+      this.coopCaveVoteCooldown = Math.max(0, this.coopCaveVoteCooldown - dt);
+    }
     for (const peer of this.remotePeers.values()) {
       peer.x = lerpPvpValue(peer.x, peer.targetX, dt, 15);
       peer.y = lerpPvpValue(peer.y, peer.targetY, dt, 15);
@@ -8441,14 +8781,44 @@ export class GameEngine {
       ctx.restore();
       ctx.globalAlpha = 1;
 
-      // Active weapon swing slash hint
+      // Teammate's actual held weapon or pickaxe (matching their activeTool & weaponType)
+      const peerIsPick = peer.activeTool === 'pickaxe';
+      const peerAngle = peer.swingActive
+        ? peer.swingAngle
+        : peer.facing > 0
+          ? -0.35
+          : Math.PI + 0.35;
       if (peer.swingActive) {
-        ctx.strokeStyle = peer.weaponAccent;
-        ctx.lineWidth = 2.5;
+        const isAxeReach = !peerIsPick && (peer.weaponType === 'greataxe' || peer.weaponType === 'master');
+        ctx.strokeStyle =
+          peer.weaponType === 'master' && !peerIsPick
+            ? '#facc15'
+            : (peerIsPick ? peer.isPickaxeCosmic : peer.isCosmic)
+              ? '#e879f9'
+              : peerIsPick
+                ? peer.pickaxeAccent
+                : peer.weaponAccent;
+        ctx.lineWidth = peerIsPick ? 2 : isAxeReach ? 4 : 3;
+        ctx.globalAlpha = 0.78;
         ctx.beginPath();
-        ctx.arc(0, -2, 20, peer.swingAngle - 0.7, peer.swingAngle + 0.7);
+        ctx.arc(
+          0,
+          0,
+          peerIsPick ? 24 : isAxeReach ? 34 : peer.weaponType === 'dagger' ? 18 : 26,
+          peer.swingAngle - 0.75,
+          peer.swingAngle + 0.75,
+        );
         ctx.stroke();
+        ctx.globalAlpha = 1;
       }
+      this.drawSimpleTool(
+        ctx,
+        peerAngle,
+        peerIsPick,
+        peerIsPick ? null : peer.weaponType,
+        peerIsPick ? peer.pickaxeColor : peer.weaponColor,
+        peerIsPick ? peer.pickaxeAccent : peer.weaponAccent,
+      );
 
       // Teammate nameplate
       ctx.font = 'bold 6.5px Silkscreen, monospace';

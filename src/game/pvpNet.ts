@@ -36,6 +36,8 @@ export type PvpWireMessage =
   | { type: 'match:input'; input: PvpInputState; pose?: PvpPredictedPose; seq?: number }
   | { type: 'match:action'; action: 'roll' | 'ability'; input: PvpInputState; pose?: PvpPredictedPose }
   | { type: 'match:snapshot'; state: PvpMatchState; fast?: boolean }
+  | { type: 'match:ping'; t: number }
+  | { type: 'match:pong'; t: number }
   | { type: 'match:rematch_ready'; side: 'host' | 'guest' }
   | { type: 'lobby:return' };
 

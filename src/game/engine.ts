@@ -33,6 +33,7 @@ import {
   HOUSE_WIDTH,
   buildFurniture as buildFurnitureRule,
   canPlaceFurnitureAt,
+  findNearestValidFurnitureTile,
   getFurnitureDef,
   normalizeHouseState,
   placeFurniture as placeFurnitureRule,
@@ -436,6 +437,7 @@ export class GameEngine {
   private ownedFurniture: Partial<Record<FurnitureId, number>> = {};
   private placedFurniture: PlacedFurniture[] = [];
   private placingFurnitureId: FurnitureId | null = null;
+  private placementPointerActive = false;
   private houseSleepTimer = 0;
   private activeFurnitureInstanceId: string | null = null;
   private activeFurnitureTimer = 0;
@@ -831,6 +833,12 @@ export class GameEngine {
   };
 
   private onPointerMove = (e: PointerEvent) => {
+    if (this.placingFurnitureId && this.zone === 'surface') {
+      this.pointerScreenX = e.clientX;
+      this.pointerScreenY = e.clientY;
+      this.hasPointerMoved = true;
+      this.placementPointerActive = true;
+    }
     if (e.pointerType === 'touch') return;
     this.pointerScreenX = e.clientX;
     this.pointerScreenY = e.clientY;
@@ -851,17 +859,16 @@ export class GameEngine {
     ) {
       return;
     }
-    if (e.pointerType === 'touch') return;
-    this.pointerScreenX = e.clientX;
-    this.pointerScreenY = e.clientY;
-    this.hasPointerMoved = true;
-
     if (this.placingFurnitureId && this.zone === 'surface') {
+      this.pointerScreenX = e.clientX;
+      this.pointerScreenY = e.clientY;
+      this.hasPointerMoved = true;
+      this.placementPointerActive = true;
       if (e.button === 2) {
         this.cancelPlacingFurniture();
         return;
       }
-      if (e.button === 0) {
+      if (e.button === 0 || e.pointerType === 'touch' || e.button === -1) {
         const w = this.screenToWorld(e.clientX, e.clientY);
         const def = getFurnitureDef(this.placingFurnitureId);
         const tx = Math.floor(w.x / TILE_SIZE - (def.tileW - 1) * 0.5);
@@ -870,6 +877,10 @@ export class GameEngine {
         return;
       }
     }
+    if (e.pointerType === 'touch') return;
+    this.pointerScreenX = e.clientX;
+    this.pointerScreenY = e.clientY;
+    this.hasPointerMoved = true;
 
     if (e.button === 2) {
       // Right-click fires the equipped weapon's special ability
@@ -1014,7 +1025,15 @@ export class GameEngine {
       this.setBackpackOpen(true);
     } else if (code === 'Space' || code === 'KeyJ') {
       e.preventDefault();
+      if (this.placingFurnitureId && this.zone === 'surface') {
+        this.confirmPlaceFurniture();
+        return;
+      }
       this.attackBufferedTimer = 0.12;
+    } else if (code === 'Enter' && this.placingFurnitureId && this.zone === 'surface') {
+      e.preventDefault();
+      this.confirmPlaceFurniture();
+      return;
     } else if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyR') {
       e.preventDefault();
       this.triggerRoll();
@@ -1023,6 +1042,10 @@ export class GameEngine {
       this.triggerWeaponAbility();
     } else if (code === 'KeyE') {
       e.preventDefault();
+      if (this.placingFurnitureId && this.zone === 'surface') {
+        this.confirmPlaceFurniture();
+        return;
+      }
       this.interact();
     } else if (code === 'KeyQ') {
       e.preventDefault();
@@ -1060,6 +1083,9 @@ export class GameEngine {
       this.upgrades.anvilLevel > 1 ||
       this.upgrades.hammerLevel > 1 ||
       this.upgrades.bellowsLevel > 1 ||
+      this.unlockedBlueprints.length > 0 ||
+      this.placedFurniture.length > 0 ||
+      Object.values(this.ownedFurniture).some((n) => (n ?? 0) > 0) ||
       ORE_ORDER.some((id) => (this.stash[id] ?? 0) > 0)
     );
   }
@@ -1874,8 +1900,15 @@ export class GameEngine {
     if (this.zone === 'house') {
       this.exitHouse();
     }
+    if (this.zone !== 'surface') {
+      this.showToast('Head back to your Garden Smithy to place furniture!');
+      this.hudDirty = true;
+      this.pushHud(true);
+      return;
+    }
     this.placingFurnitureId = id;
-    this.showToast(`Click in your garden to place ${getFurnitureDef(id).name} (Esc to cancel)`);
+    this.placementPointerActive = false;
+    this.showToast(`Click or tap garden to place ${getFurnitureDef(id).name} (Esc to cancel)`);
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -1883,9 +1916,41 @@ export class GameEngine {
   public cancelPlacingFurniture(): void {
     if (!this.placingFurnitureId) return;
     this.placingFurnitureId = null;
+    this.placementPointerActive = false;
     this.showToast('Placement cancelled.');
     this.hudDirty = true;
     this.pushHud(true);
+  }
+
+  public confirmPlaceFurniture(): void {
+    if (!this.placingFurnitureId || this.zone !== 'surface') return;
+    const target = this.getCurrentPlacementTile(this.placingFurnitureId);
+    if (!target) {
+      this.showToast('Cannot find an open garden spot nearby!');
+      return;
+    }
+    this.tryPlaceFurnitureAt(target.tx, target.ty);
+  }
+
+  private getCurrentPlacementTile(id: FurnitureId): { tx: number; ty: number } | null {
+    const def = getFurnitureDef(id);
+    if (this.placementPointerActive && this.hasPointerMoved) {
+      const w = this.screenToWorld(this.pointerScreenX, this.pointerScreenY);
+      return {
+        tx: Math.floor(w.x / TILE_SIZE - (def.tileW - 1) * 0.5),
+        ty: Math.floor(w.y / TILE_SIZE - (def.tileH - 1) * 0.5),
+      };
+    }
+    const originTx = Math.floor(this.px / TILE_SIZE);
+    const originTy = Math.floor(this.py / TILE_SIZE);
+    const near = findNearestValidFurnitureTile(
+      id,
+      originTx,
+      originTy,
+      this.placedFurniture,
+      (x, y) => this.isSurfaceTileBlockedForFurniture(x, y),
+    );
+    return near ?? { tx: originTx + 1, ty: originTy };
   }
 
   public pickUpPlacedFurniture(instanceId: string): void {
@@ -1913,7 +1978,7 @@ export class GameEngine {
       ty,
       this.ownedFurniture,
       this.placedFurniture,
-      (x, y) => this.isBaseSurfaceTileBlocked(x, y),
+      (x, y) => this.isSurfaceTileBlockedForFurniture(x, y),
       `furn_${Date.now()}_${this.nextFurnitureSeq++}`,
     );
     if (!res.ok) {
@@ -1927,6 +1992,26 @@ export class GameEngine {
     this.placedFurniture = res.nextPlaced;
     sound.playOreBreak();
     const def = getFurnitureDef(id);
+    // Prevent trapping the player inside newly placed solid furniture
+    if (!def.walkable) {
+      const ptx = Math.floor(this.px / TILE_SIZE);
+      const pty = Math.floor(this.py / TILE_SIZE);
+      if (ptx >= tx && ptx < tx + def.tileW && pty >= ty && pty < ty + def.tileH) {
+        const candidates = [
+          { x: tx - 1, y: pty },
+          { x: tx + def.tileW, y: pty },
+          { x: ptx, y: ty + def.tileH },
+          { x: ptx, y: ty - 1 },
+        ];
+        for (const c of candidates) {
+          if (!this.isTileBlocked(c.x, c.y)) {
+            this.px = c.x * TILE_SIZE + TILE_SIZE * 0.5;
+            this.py = c.y * TILE_SIZE + TILE_SIZE * 0.5;
+            break;
+          }
+        }
+      }
+    }
     this.spawnBurst(
       (tx + def.tileW * 0.5) * TILE_SIZE,
       (ty + def.tileH * 0.5) * TILE_SIZE,
@@ -1937,6 +2022,7 @@ export class GameEngine {
     this.showToast(res.message);
     if ((this.ownedFurniture[id] ?? 0) <= 0) {
       this.placingFurnitureId = null;
+      this.placementPointerActive = false;
     }
     this.saveToStorage();
     this.hudDirty = true;
@@ -3487,7 +3573,8 @@ export class GameEngine {
       this.forgeOpen ||
       this.furnaceOpen ||
       this.gemModalOpen ||
-      this.backpackOpen
+      this.backpackOpen ||
+      this.placingFurnitureId
     ) {
       return null;
     }
@@ -6421,6 +6508,17 @@ export class GameEngine {
     }
   }
 
+  private isSurfaceTileBlockedForFurniture(tx: number, ty: number): boolean {
+    if (tx < 0 || ty < 0 || tx >= SURFACE_WIDTH || ty >= SURFACE_HEIGHT) return true;
+    const t = this.surfaceTiles[ty * SURFACE_WIDTH + tx];
+    if (t === 3 || t === 4 || t === 5) return true;
+    if (tx === ANVIL_TILE.x && ty === ANVIL_TILE.y) return true;
+    if (tx === FURNACE_TILE.x && ty === FURNACE_TILE.y) return true;
+    if (tx === RACE_ALTAR_TILE.x && ty === RACE_ALTAR_TILE.y) return true;
+    if (tx === SIGNPOST_TILE.x && ty === SIGNPOST_TILE.y) return true;
+    return false;
+  }
+
   private isBaseSurfaceTileBlocked(tx: number, ty: number): boolean {
     if (tx < 0 || ty < 0 || tx >= SURFACE_WIDTH || ty >= SURFACE_HEIGHT) return true;
     // Allow walking onto the cottage roof ladder & chimney so players can enter the Space Portal!
@@ -7058,32 +7156,33 @@ export class GameEngine {
     // Live ghost preview when placing built furniture in the garden
     if (this.placingFurnitureId) {
       const def = getFurnitureDef(this.placingFurnitureId);
-      const w = this.screenToWorld(this.pointerScreenX, this.pointerScreenY);
-      const tx = Math.floor(w.x / TILE_SIZE - (def.tileW - 1) * 0.5);
-      const ty = Math.floor(w.y / TILE_SIZE - (def.tileH - 1) * 0.5);
-      const valid = canPlaceFurnitureAt(
-        this.placingFurnitureId,
-        tx,
-        ty,
-        this.placedFurniture,
-        (x, y) => this.isBaseSurfaceTileBlocked(x, y),
-      );
-      ctx.save();
-      ctx.fillStyle = valid ? 'rgba(74, 222, 128, 0.28)' : 'rgba(248, 113, 113, 0.34)';
-      ctx.strokeStyle = valid ? '#4ade80' : '#f87171';
-      ctx.lineWidth = 2;
-      ctx.fillRect(tx * TILE_SIZE, ty * TILE_SIZE, def.tileW * TILE_SIZE, def.tileH * TILE_SIZE);
-      ctx.strokeRect(tx * TILE_SIZE, ty * TILE_SIZE, def.tileW * TILE_SIZE, def.tileH * TILE_SIZE);
-      ctx.restore();
-      drawGardenFurniture(
-        ctx,
-        this.placingFurnitureId,
-        tx * TILE_SIZE,
-        ty * TILE_SIZE,
-        this.elapsed,
-        false,
-        0.72,
-      );
+      const target = this.getCurrentPlacementTile(this.placingFurnitureId);
+      if (target) {
+        const { tx, ty } = target;
+        const valid = canPlaceFurnitureAt(
+          this.placingFurnitureId,
+          tx,
+          ty,
+          this.placedFurniture,
+          (x, y) => this.isSurfaceTileBlockedForFurniture(x, y),
+        );
+        ctx.save();
+        ctx.fillStyle = valid ? 'rgba(74, 222, 128, 0.28)' : 'rgba(248, 113, 113, 0.34)';
+        ctx.strokeStyle = valid ? '#4ade80' : '#f87171';
+        ctx.lineWidth = 2;
+        ctx.fillRect(tx * TILE_SIZE, ty * TILE_SIZE, def.tileW * TILE_SIZE, def.tileH * TILE_SIZE);
+        ctx.strokeRect(tx * TILE_SIZE, ty * TILE_SIZE, def.tileW * TILE_SIZE, def.tileH * TILE_SIZE);
+        ctx.restore();
+        drawGardenFurniture(
+          ctx,
+          this.placingFurnitureId,
+          tx * TILE_SIZE,
+          ty * TILE_SIZE,
+          this.elapsed,
+          false,
+          0.72,
+        );
+      }
     }
 
     // Swirling Chimney Space Portal when holding a Cosmic/Celestial weapon AND after defeating the Depth 30 Duck Boss!

@@ -5,6 +5,7 @@ import {
   FURNITURE_CATALOG,
   buildFurniture,
   canPlaceFurnitureAt,
+  findNearestValidFurnitureTile,
   normalizeHouseState,
   placeFurniture,
   removePlacedFurniture,
@@ -86,3 +87,18 @@ test('normalizeHouseState strips unknown IDs and preserves valid saved blueprint
   assert.equal(clean.placedFurniture.length, 1);
   assert.equal(clean.placedFurniture[0].id, 'garden_swing');
 });
+
+test('findNearestValidFurnitureTile skips blocked doorway and occupied tiles to find an open garden spot', () => {
+  const openGrass = (x: number, y: number) => x < 2 || y < 3 || x > 28 || y > 18;
+  // Origin at blocked doorway (8, 9)
+  const found = findNearestValidFurnitureTile('potted_fern', 8, 9, [], openGrass);
+  assert.ok(found);
+  assert.equal(canPlaceFurnitureAt('potted_fern', found.tx, found.ty, [], openGrass), true);
+
+  // Origin already occupied by a 2x1 swing at (14, 11)
+  const placed = [{ instanceId: 's1', id: 'garden_swing' as const, tx: 14, ty: 11 }];
+  const next = findNearestValidFurnitureTile('potted_fern', 14, 11, placed, openGrass);
+  assert.ok(next);
+  assert.equal(canPlaceFurnitureAt('potted_fern', next.tx, next.ty, placed, openGrass), true);
+});
+

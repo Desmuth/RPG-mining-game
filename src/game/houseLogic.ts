@@ -350,6 +350,33 @@ export function canPlaceFurnitureAt(
   return true;
 }
 
+export function findNearestValidFurnitureTile(
+  id: FurnitureId,
+  originTx: number,
+  originTy: number,
+  placed: readonly PlacedFurniture[],
+  isBaseTileBlocked: (x: number, y: number) => boolean,
+  maxRadius = 10,
+): { tx: number; ty: number } | null {
+  for (let r = 0; r <= maxRadius; r++) {
+    let best: { tx: number; ty: number; dist: number } | null = null;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const tx = originTx + dx;
+        const ty = originTy + dy;
+        if (!canPlaceFurnitureAt(id, tx, ty, placed, isBaseTileBlocked)) continue;
+        const dist = dx * dx + dy * dy;
+        if (!best || dist < best.dist) {
+          best = { tx, ty, dist };
+        }
+      }
+    }
+    if (best) return { tx: best.tx, ty: best.ty };
+  }
+  return null;
+}
+
 export function placeFurniture(
   id: FurnitureId,
   tx: number,

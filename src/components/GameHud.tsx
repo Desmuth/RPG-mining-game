@@ -523,7 +523,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {hud.toastText && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-1.5 text-xs font-pixel text-[#fde68a] pixel-text-shadow pointer-events-none whitespace-nowrap ${
-            inField && hud.activeBoss ? 'top-20' : 'top-4'
+            inField && hud.activeBoss ? 'top-20' : 'top-16'
           }`}
         >
           {hud.toastText}

@@ -1285,6 +1285,10 @@ export default function App() {
     engineRef.current?.pickUpPlacedFurniture(instanceId);
   };
 
+  const handleConfirmPlaceFurniture = () => {
+    engineRef.current?.confirmPlaceFurniture();
+  };
+
   const handleCancelPlaceFurniture = () => {
     engineRef.current?.cancelPlacingFurniture();
   };
@@ -1658,11 +1662,19 @@ export default function App() {
       {hud.phase === 'playing' && hud.placingFurnitureId && (
         <div
           data-testid="placement-banner"
-          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-2.5 flex items-center gap-3 border-[#4ade80]/80 bg-[#0f1c18]/95"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-2.5 flex flex-wrap items-center justify-center gap-2.5 border-[#4ade80]/80 bg-[#0f1c18]/95"
         >
           <span className="font-pixel text-xs text-[#86efac]">
-            Click in your garden to place {getFurnitureDef(hud.placingFurnitureId as FurnitureId).name}
+            Click or tap garden to place {getFurnitureDef(hud.placingFurnitureId as FurnitureId).name}
           </span>
+          <button
+            type="button"
+            data-testid="place-here-btn"
+            onClick={handleConfirmPlaceFurniture}
+            className="hearth-slot px-2.5 py-1 text-[10px] font-pixel text-[#86efac] border-[#4ade80]/80 bg-[#14532d]/70 hover:bg-[#166534] cursor-pointer"
+          >
+            Place Here [E]
+          </button>
           <button
             type="button"
             onClick={handleCancelPlaceFurniture}

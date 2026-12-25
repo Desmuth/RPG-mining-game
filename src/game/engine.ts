@@ -33,16 +33,28 @@ import {
   HOUSE_WIDTH,
   buildFurniture as buildFurnitureRule,
   canPlaceFurnitureAt,
+  createSwingState,
   findNearestValidFurnitureTile,
   getFurnitureDef,
+  getPoolContainingPoint,
+  getPoolWaterRect,
   normalizeHouseState,
   placeFurniture as placeFurnitureRule,
+  pumpSwing,
   removePlacedFurniture,
+  stepSwingPhysics,
   unlockBlueprint as unlockBlueprintRule,
   type FurnitureId,
   type PlacedFurniture,
+  type SwingState,
 } from './houseLogic';
-import { drawGardenFurniture, renderHouseInterior } from './houseRender';
+import {
+  drawActiveSwingRider,
+  drawGardenFurniture,
+  drawPoolRipplesClipped,
+  renderHouseInterior,
+  type PoolRipple,
+} from './houseRender';
 import {
   MAX_EQUIPPED_RACES,
   RACE_ROLL_COST,
@@ -433,6 +445,7 @@ export class GameEngine {
   private equippedRaces: RaceId[] = ['human'];
   // Cottage interior & garden blueprint furniture
   private blueprintModalOpen = false;
+  private marshmallowModalOpen = false;
   private unlockedBlueprints: FurnitureId[] = [];
   private ownedFurniture: Partial<Record<FurnitureId, number>> = {};
   private placedFurniture: PlacedFurniture[] = [];
@@ -441,6 +454,9 @@ export class GameEngine {
   private houseSleepTimer = 0;
   private activeFurnitureInstanceId: string | null = null;
   private activeFurnitureTimer = 0;
+  private swingState: SwingState | null = null;
+  private poolRipples: PoolRipple[] = [];
+  private poolRippleSpawnTimer = 0;
   private nextFurnitureSeq = 1;
   private spaceStarSeeds: Array<{ x: number; y: number; s: number; c: string; p: number }> = [];
   private amethystOrbs: AmethystOrb[] = [];
@@ -854,9 +870,16 @@ export class GameEngine {
       this.backpackOpen ||
       this.raceModalOpen ||
       this.blueprintModalOpen ||
+      this.marshmallowModalOpen ||
       this.neighborModalOpen ||
       this.settingsOpen
     ) {
+      return;
+    }
+    if (this.swingState) {
+      if (e.button === 0 || e.pointerType === 'touch') {
+        this.pumpCurrentSwing();
+      }
       return;
     }
     if (this.placingFurnitureId && this.zone === 'surface') {
@@ -972,6 +995,14 @@ export class GameEngine {
         this.setBlueprintModalOpen(false);
         return;
       }
+      if (this.marshmallowModalOpen) {
+        this.setMarshmallowModalOpen(false);
+        return;
+      }
+      if (this.swingState) {
+        this.stopSwinging();
+        return;
+      }
       if (this.placingFurnitureId) {
         this.cancelPlacingFurniture();
         return;
@@ -986,6 +1017,20 @@ export class GameEngine {
 
     if (this.phase !== 'playing') return;
 
+    if (this.swingState) {
+      if (code === 'Space' || code === 'KeyW' || code === 'ArrowUp' || code === 'KeyJ') {
+        e.preventDefault();
+        this.pumpCurrentSwing();
+        return;
+      }
+      if (code === 'KeyE' || code === 'KeyS' || code === 'ArrowDown') {
+        e.preventDefault();
+        this.stopSwinging();
+        return;
+      }
+      return;
+    }
+
     if (
       this.forgeOpen ||
       this.furnaceOpen ||
@@ -993,6 +1038,7 @@ export class GameEngine {
       this.backpackOpen ||
       this.raceModalOpen ||
       this.blueprintModalOpen ||
+      this.marshmallowModalOpen ||
       this.neighborModalOpen
     ) {
       if (code === 'KeyE') {
@@ -1825,6 +1871,90 @@ export class GameEngine {
     this.pushHud(true);
   }
 
+  public setMarshmallowModalOpen(open: boolean): void {
+    this.marshmallowModalOpen = open;
+    if (open) {
+      this.forgeOpen = false;
+      this.furnaceOpen = false;
+      this.gemModalOpen = false;
+      this.backpackOpen = false;
+      this.raceModalOpen = false;
+      this.blueprintModalOpen = false;
+      this.neighborModalOpen = false;
+      this.settingsOpen = false;
+      this.swingState = null;
+    }
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public completeMarshmallowRoast(tierLabel: string, perfect: boolean): void {
+    if (perfect) {
+      sound.playCosmicChime();
+      this.spawnBurst(this.px, this.py - 10, 18, '#fbbf24', '#fef08a');
+      this.showToast(`PERFECT! Roasted a ${tierLabel} marshmallow!`);
+    } else if (tierLabel === 'Burnt') {
+      sound.playMineHit(false);
+      this.showToast('Oops! Your marshmallow is Burnt!');
+    } else {
+      sound.playPickup();
+      this.showToast(`Marshmallow result: ${tierLabel}.`);
+    }
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public startSwinging(instanceId: string): void {
+    const pf = this.placedFurniture.find((p) => p.instanceId === instanceId && p.id === 'garden_swing');
+    if (!pf) return;
+    this.swingState = createSwingState(instanceId);
+    this.pvx = 0;
+    this.pvy = 0;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    sound.playPickup();
+    this.showToast('Spam Pump [Space] to fly higher — spin really fast for a full loop!');
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public pumpCurrentSwing(): void {
+    if (!this.swingState) return;
+    this.swingState = pumpSwing(this.swingState);
+    const pf = this.placedFurniture.find((p) => p.instanceId === this.swingState?.instanceId);
+    if (pf) {
+      const def = getFurnitureDef('garden_swing');
+      const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
+      const cy = (pf.ty + def.tileH * 0.5) * TILE_SIZE;
+      this.spawnBurst(cx, cy, 3, '#fde68a', '#fef9c3');
+    }
+    sound.playSwing(false);
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public stopSwinging(): void {
+    if (!this.swingState) return;
+    const pf = this.placedFurniture.find((p) => p.instanceId === this.swingState?.instanceId);
+    const loops = this.swingState.fullLoops;
+    this.swingState = null;
+    if (pf) {
+      const def = getFurnitureDef('garden_swing');
+      this.px = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
+      this.py = (pf.ty + def.tileH) * TILE_SIZE + 8;
+    }
+    sound.playPickup();
+    this.showToast(
+      loops > 0
+        ? `Hopped off! You pulled off ${loops} full 360° loop${loops === 1 ? '' : 's'}!`
+        : 'Hopped off the garden swing.',
+    );
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
   public enterHouse(): void {
     this.zone = 'house';
     this.px = HOUSE_SPAWN_TILE.x * TILE_SIZE;
@@ -1834,6 +1964,8 @@ export class GameEngine {
     this.camX = (HOUSE_WIDTH * TILE_SIZE) / 2;
     this.camY = (HOUSE_HEIGHT * TILE_SIZE) / 2;
     this.houseSleepTimer = 0;
+    this.swingState = null;
+    this.marshmallowModalOpen = false;
     this.placingFurnitureId = null;
     sound.playPickup();
     this.hudDirty = true;
@@ -1961,6 +2093,9 @@ export class GameEngine {
     if (this.activeFurnitureInstanceId === instanceId) {
       this.activeFurnitureInstanceId = null;
       this.activeFurnitureTimer = 0;
+    }
+    if (this.swingState?.instanceId === instanceId) {
+      this.swingState = null;
     }
     sound.playPickup();
     this.showToast(`Picked up ${getFurnitureDef(res.removed.id).name}.`);
@@ -2825,6 +2960,9 @@ export class GameEngine {
     this.placedFurniture = [];
     this.placingFurnitureId = null;
     this.houseSleepTimer = 0;
+    this.swingState = null;
+    this.marshmallowModalOpen = false;
+    this.poolRipples = [];
     this.activeFurnitureInstanceId = null;
     this.activeFurnitureTimer = 0;
     this.gemFragments = 0;
@@ -3574,6 +3712,8 @@ export class GameEngine {
       this.furnaceOpen ||
       this.gemModalOpen ||
       this.backpackOpen ||
+      this.marshmallowModalOpen ||
+      this.swingState ||
       this.placingFurnitureId
     ) {
       return null;
@@ -3949,21 +4089,24 @@ export class GameEngine {
         const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
         const cy = (pf.ty + def.tileH * 0.5) * TILE_SIZE;
         if (Math.hypot(this.px - cx, this.py - cy) < Math.max(def.tileW, def.tileH) * 24 + 22) {
-          this.activeFurnitureInstanceId = pf.instanceId;
-          this.activeFurnitureTimer = 3.0;
           if (pf.id === 'garden_swing') {
-            sound.playPickup();
-            this.spawnBurst(cx, cy, 10, '#fde68a', '#86efac');
-            this.showToast('Wheee! Swaying gently on the garden swing.');
-          } else if (pf.id === 'garden_pool') {
-            sound.playPickup();
-            this.spawnBurst(cx, cy, 18, '#67e8f9', '#e0f2fe');
-            this.showToast('Splash! That pool water feels refreshing.');
-          } else {
-            sound.playPickup();
-            this.spawnBurst(cx, cy - 8, 12, '#f97316', '#fde047');
-            this.showToast('Toasty! Roasted a golden marshmallow.');
+            this.startSwinging(pf.instanceId);
+            return;
           }
+          if (pf.id === 'cozy_campfire') {
+            this.setMarshmallowModalOpen(true);
+            return;
+          }
+          // Garden Pool splash burst + extra ripples!
+          this.activeFurnitureInstanceId = pf.instanceId;
+          this.activeFurnitureTimer = 2.0;
+          sound.playPickup();
+          this.spawnBurst(this.px, this.py, 16, '#67e8f9', '#e0f2fe');
+          this.poolRipples.push(
+            { x: this.px, y: this.py + 4, age: 0, maxAge: 1.1, maxRadius: 28 },
+            { x: this.px, y: this.py + 4, age: -0.18, maxAge: 1.25, maxRadius: 36 },
+          );
+          this.showToast('Splash! Refreshing garden pool ripples.');
           return;
         }
       }
@@ -4170,6 +4313,7 @@ export class GameEngine {
       this.backpackOpen ||
       this.raceModalOpen ||
       this.blueprintModalOpen ||
+      this.marshmallowModalOpen ||
       this.neighborModalOpen ||
       this.settingsOpen
     ) {
@@ -4188,6 +4332,59 @@ export class GameEngine {
       if (this.activeFurnitureTimer === 0) {
         this.activeFurnitureInstanceId = null;
       }
+    }
+
+    // Update live pool water ripples and always spawn ripples around player when inside the pool
+    for (let i = this.poolRipples.length - 1; i >= 0; i--) {
+      this.poolRipples[i].age += dt;
+      if (this.poolRipples[i].age >= this.poolRipples[i].maxAge) {
+        this.poolRipples.splice(i, 1);
+      }
+    }
+    if (this.zone === 'surface') {
+      const inPool = getPoolContainingPoint(this.px, this.py, this.placedFurniture, TILE_SIZE);
+      if (inPool) {
+        const moving = Math.hypot(this.pvx, this.pvy) > 12;
+        this.poolRippleSpawnTimer -= dt;
+        if (this.poolRippleSpawnTimer <= 0) {
+          this.poolRippleSpawnTimer = moving ? 0.16 : 0.36;
+          this.poolRipples.push({
+            x: this.px + (Math.random() - 0.5) * 4,
+            y: this.py + 3 + (Math.random() - 0.5) * 2,
+            age: 0,
+            maxAge: moving ? 0.95 : 1.15,
+            maxRadius: moving ? 26 : 20,
+          });
+          if (this.poolRipples.length > 26) {
+            this.poolRipples.shift();
+          }
+        }
+      } else {
+        this.poolRippleSpawnTimer = 0;
+      }
+    }
+
+    // Live pendulum physics while sitting on the 3x2 Oak Garden Swing
+    if (this.swingState) {
+      const res = stepSwingPhysics(this.swingState, dt);
+      this.swingState = res.next;
+      if (res.completedLoop) {
+        const pf = this.placedFurniture.find((p) => p.instanceId === this.swingState?.instanceId);
+        if (pf) {
+          const def = getFurnitureDef('garden_swing');
+          const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
+          const cy = pf.ty * TILE_SIZE + 10;
+          this.spawnBurst(cx, cy, 18, '#fde047', '#38bdf8');
+        }
+        sound.playCosmicChime();
+        this.showToast(`WHOA! FULL 360° LOOP ×${this.swingState.fullLoops}!`);
+        this.hudDirty = true;
+      }
+      // Periodically sync HUD speed gauge smoothly
+      if (Math.random() < dt * 10) {
+        this.hudDirty = true;
+      }
+      return;
     }
 
     // Hitstop freezes simulation physics briefly while rendering & shake continue
@@ -6791,8 +6988,21 @@ export class GameEngine {
     // Draw teammates in the same zone/depth
     this.renderCoopPeers(ctx);
 
-    // Draw player (tucked into bed when napping inside the cottage)
-    if (!(this.zone === 'house' && this.houseSleepTimer > 0)) {
+    // Draw player (tucked into bed when napping, or rotating on the swing seat when riding!)
+    if (this.swingState && this.zone === 'surface') {
+      const pf = this.placedFurniture.find((p) => p.instanceId === this.swingState?.instanceId);
+      if (pf) {
+        const riderSprite = getPlayerSprite(0, this.armor.color, this.armor.accentColor);
+        drawActiveSwingRider(
+          ctx,
+          pf.tx * TILE_SIZE,
+          pf.ty * TILE_SIZE,
+          this.swingState.angle,
+          riderSprite,
+          this.swingState.omega,
+        );
+      }
+    } else if (!(this.zone === 'house' && this.houseSleepTimer > 0)) {
       this.renderPlayer(ctx);
     }
 
@@ -7143,14 +7353,22 @@ export class GameEngine {
 
     // Placed garden furniture (decor & interactive swing / pool / fire pit)
     for (const pf of this.placedFurniture) {
+      const isActive =
+        pf.id === 'garden_swing'
+          ? this.swingState?.instanceId === pf.instanceId
+          : this.activeFurnitureInstanceId === pf.instanceId && this.activeFurnitureTimer > 0;
       drawGardenFurniture(
         ctx,
         pf.id,
         pf.tx * TILE_SIZE,
         pf.ty * TILE_SIZE,
         this.elapsed,
-        this.activeFurnitureInstanceId === pf.instanceId && this.activeFurnitureTimer > 0,
+        isActive,
       );
+      if (pf.id === 'garden_pool' && this.poolRipples.length > 0) {
+        const waterRect = getPoolWaterRect(pf.tx, pf.ty, TILE_SIZE);
+        drawPoolRipplesClipped(ctx, waterRect, this.poolRipples);
+      }
     }
 
     // Live ghost preview when placing built furniture in the garden
@@ -8312,9 +8530,21 @@ export class GameEngine {
       ctx.fill();
     }
 
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.fillRect(-9, 10, 18, 4);
+    const poolHit =
+      this.zone === 'surface'
+        ? getPoolContainingPoint(this.px, this.py, this.placedFurniture, TILE_SIZE)
+        : null;
+
+    // Shadow (softened underwater when submerged in pool!)
+    if (!poolHit) {
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.fillRect(-9, 10, 18, 4);
+    } else {
+      ctx.fillStyle = 'rgba(8, 51, 68, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(0, 4, 11, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Invulnerability blink
     if (this.invulnTimer > 0 && Math.floor(this.elapsed * 20) % 2 === 0 && this.hurtFlashTimer <= 0) {
@@ -8322,17 +8552,36 @@ export class GameEngine {
     }
 
     ctx.save();
+    if (poolHit) {
+      // Clip bottom half of the body cleanly beneath the pool waterline!
+      ctx.beginPath();
+      ctx.rect(-24, -28, 48, 30);
+      ctx.clip();
+    }
     ctx.scale(this.pFacing, 1);
     if (this.rollTimer > 0) {
       const rollFrac = 1 - this.rollTimer / ROLL_DURATION;
       ctx.rotate(rollFrac * Math.PI * 2);
     }
-    ctx.drawImage(sprite, -14, -14, 28, 28);
+    ctx.drawImage(sprite, -14, poolHit ? -10 : -14, 28, 28);
     if (this.hurtFlashTimer > 0) {
       ctx.fillStyle = 'rgba(239, 68, 68, 0.55)';
       ctx.fillRect(-10, -10, 20, 22);
     }
     ctx.restore();
+
+    // Crisp shimmering waterline ring across the waist when half-submerged in the pool!
+    if (poolHit) {
+      ctx.save();
+      const wave = Math.sin(this.elapsed * 7) * 1.2;
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.9)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-10, 2 + wave * 0.4);
+      ctx.quadraticCurveTo(0, 4.5 - wave * 0.5, 10, 2 + wave * 0.4);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Great Axe Whirlwind spinning aura ring
     if (this.spinTimer > 0) {
@@ -9034,6 +9283,12 @@ export class GameEngine {
       placedFurniture: [...this.placedFurniture],
       placingFurnitureId: this.placingFurnitureId,
       houseSleeping: this.houseSleepTimer > 0,
+      swingActive: Boolean(this.swingState),
+      swingLoops: this.swingState?.fullLoops ?? 0,
+      swingSpeedPct: this.swingState
+        ? Math.min(100, Math.round((Math.abs(this.swingState.omega) / 10.5) * 100))
+        : 0,
+      marshmallowModalOpen: this.marshmallowModalOpen,
       settingsOpen: this.settingsOpen,
       settings: { ...this.settings },
       muted: sound.muted,

@@ -4,11 +4,19 @@ import { EMPTY_INVENTORY } from './data';
 import {
   FURNITURE_CATALOG,
   buildFurniture,
+  MARSHMALLOW_TIERS,
   canPlaceFurnitureAt,
+  createSwingState,
   findNearestValidFurnitureTile,
+  getMarshmallowDoneness,
+  getMarshmallowHeatRate,
+  getPoolContainingPoint,
+  getPoolWaterRect,
   normalizeHouseState,
   placeFurniture,
+  pumpSwing,
   removePlacedFurniture,
+  stepSwingPhysics,
   unlockBlueprint,
 } from './houseLogic';
 
@@ -95,10 +103,63 @@ test('findNearestValidFurnitureTile skips blocked doorway and occupied tiles to 
   assert.ok(found);
   assert.equal(canPlaceFurnitureAt('potted_fern', found.tx, found.ty, [], openGrass), true);
 
-  // Origin already occupied by a 2x1 swing at (14, 11)
+  // Origin already occupied by a 3x2 swing at (14, 11)
   const placed = [{ instanceId: 's1', id: 'garden_swing' as const, tx: 14, ty: 11 }];
   const next = findNearestValidFurnitureTile('potted_fern', 14, 11, placed, openGrass);
   assert.ok(next);
   assert.equal(canPlaceFurnitureAt('potted_fern', next.tx, next.ty, placed, openGrass), true);
 });
+
+test('pool water rect contains player inside pool and excludes stone deck border', () => {
+  const placed = [{ instanceId: 'p1', id: 'garden_pool' as const, tx: 15, ty: 10 }];
+  const rect = getPoolWaterRect(15, 10, 32);
+  assert.equal(rect.w, 80);
+  assert.equal(rect.h, 48);
+  assert.ok(getPoolContainingPoint(rect.x + 20, rect.y + 20, placed, 32));
+  // Outer stone rim pixel should not count as submerged water
+  assert.equal(getPoolContainingPoint(15 * 32 + 2, 10 * 32 + 2, placed, 32), null);
+});
+
+test('garden swing is 3x2 and fast spam completes a full 360-degree loop', () => {
+  const swingDef = FURNITURE_CATALOG.find((f) => f.id === 'garden_swing');
+  assert.equal(swingDef?.tileW, 3);
+  assert.equal(swingDef?.tileH, 2);
+
+  let s = createSwingState('sw-1');
+  let looped = false;
+  for (let i = 0; i < 160; i++) {
+    if (i % 6 === 0) s = pumpSwing(s);
+    const res = stepSwingPhysics(s, 0.016);
+    s = res.next;
+    if (res.completedLoop) looped = true;
+  }
+  assert.equal(looped, true);
+  assert.ok(s.fullLoops >= 1);
+});
+
+test('marshmallow roasting supports all 9 tiers and proximity-based heating rate', () => {
+  assert.deepEqual(
+    MARSHMALLOW_TIERS.map((t) => t.label),
+    [
+      'Ice Cold',
+      'Cold',
+      'Lukewarm',
+      'Warm',
+      'Hot',
+      'Golden',
+      'Golden Brown',
+      'Brown',
+      'Burnt',
+    ],
+  );
+  // Closer to fire heats much faster than far away
+  assert.ok(getMarshmallowHeatRate(0.05) > getMarshmallowHeatRate(0.5) * 2);
+  assert.ok(getMarshmallowHeatRate(0.5) > getMarshmallowHeatRate(0.95) * 5);
+
+  assert.equal(getMarshmallowDoneness(0.01).id, 'ice_cold');
+  assert.equal(getMarshmallowDoneness(0.75).id, 'golden_brown');
+  assert.equal(getMarshmallowDoneness(0.75).perfect, true);
+  assert.equal(getMarshmallowDoneness(0.99).id, 'burnt');
+});
+
 

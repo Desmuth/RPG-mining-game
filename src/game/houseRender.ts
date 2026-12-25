@@ -340,28 +340,75 @@ export function drawGardenFurniture(
       break;
     }
     case 'garden_swing': {
-      // Shadow
+      // Ground shadow under the large 3x2 swing set (96x64 px)
       ctx.fillStyle = 'rgba(0,0,0,0.22)';
-      ctx.fillRect(6, 25, w - 12, 6);
-      // Timber A-frame supports
-      ctx.fillStyle = '#5c3a21';
-      ctx.fillRect(4, 4, 6, 24);
-      ctx.fillRect(w - 10, 4, 6, 24);
-      ctx.fillRect(2, 2, w - 4, 6);
-      // Swaying ropes & oak seat!
-      const sway = active ? Math.sin(elapsed * 5.2) * 5.5 : Math.sin(elapsed * 1.4) * 1.1;
-      ctx.strokeStyle = '#fde68a';
-      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(18, 7);
-      ctx.lineTo(18 + sway, 20);
-      ctx.moveTo(w - 18, 7);
-      ctx.lineTo(w - 18 + sway, 20);
-      ctx.stroke();
-      ctx.fillStyle = '#92400e';
-      ctx.fillRect(14 + sway, 19, w - 28, 6);
-      ctx.fillStyle = '#b45309';
-      ctx.fillRect(15 + sway, 20, w - 30, 2);
+      ctx.ellipse(w / 2, h - 8, w / 2 - 6, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Back & front sturdy timber A-frame legs
+      ctx.fillStyle = '#4a2b17';
+      // Left A-frame legs
+      ctx.beginPath();
+      ctx.moveTo(12, 8);
+      ctx.lineTo(18, 8);
+      ctx.lineTo(10, h - 8);
+      ctx.lineTo(4, h - 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#6b3e22';
+      ctx.beginPath();
+      ctx.moveTo(14, 8);
+      ctx.lineTo(20, 8);
+      ctx.lineTo(26, h - 8);
+      ctx.lineTo(20, h - 8);
+      ctx.closePath();
+      ctx.fill();
+      // Right A-frame legs
+      ctx.fillStyle = '#4a2b17';
+      ctx.beginPath();
+      ctx.moveTo(w - 18, 8);
+      ctx.lineTo(w - 12, 8);
+      ctx.lineTo(w - 4, h - 8);
+      ctx.lineTo(w - 10, h - 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#6b3e22';
+      ctx.beginPath();
+      ctx.moveTo(w - 20, 8);
+      ctx.lineTo(w - 14, 8);
+      ctx.lineTo(w - 20, h - 8);
+      ctx.lineTo(w - 26, h - 8);
+      ctx.closePath();
+      ctx.fill();
+      // Horizontal side braces
+      ctx.fillStyle = '#5c3a21';
+      ctx.fillRect(8, h - 24, 15, 4);
+      ctx.fillRect(w - 23, h - 24, 15, 4);
+      // Heavy overhead crossbar + iron brackets
+      ctx.fillStyle = '#5c3a21';
+      ctx.fillRect(6, 5, w - 12, 7);
+      ctx.fillStyle = '#854d27';
+      ctx.fillRect(8, 6, w - 16, 2);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(28, 4, 5, 9);
+      ctx.fillRect(w - 33, 4, 5, 9);
+
+      // When nobody is riding, render gentle idle swaying ropes & wide oak seat
+      if (!active) {
+        const sway = Math.sin(elapsed * 1.4) * 2.2;
+        ctx.strokeStyle = '#fde68a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(30, 11);
+        ctx.lineTo(30 + sway, h - 18);
+        ctx.moveTo(w - 30, 11);
+        ctx.lineTo(w - 30 + sway, h - 18);
+        ctx.stroke();
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(23 + sway, h - 20, w - 46, 8);
+        ctx.fillStyle = '#b45309';
+        ctx.fillRect(25 + sway, h - 19, w - 50, 3);
+      }
       break;
     }
     case 'koi_fountain': {
@@ -500,3 +547,119 @@ export function drawGardenFurniture(
 
   ctx.restore();
 }
+
+export interface PoolRipple {
+  x: number;
+  y: number;
+  age: number;
+  maxAge: number;
+  maxRadius: number;
+}
+
+/**
+ * Renders animated expanding water ripples strictly clipped inside the pool's inner water bounds,
+ * guaranteeing ripples never spill out onto the stone deck or surrounding grass.
+ */
+export function drawPoolRipplesClipped(
+  ctx: CanvasRenderingContext2D,
+  waterRect: { x: number; y: number; w: number; h: number },
+  ripples: readonly PoolRipple[],
+): void {
+  if (ripples.length === 0) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(waterRect.x, waterRect.y, waterRect.w, waterRect.h);
+  ctx.clip();
+
+  for (const r of ripples) {
+    const t = Math.max(0, Math.min(1, r.age / Math.max(0.01, r.maxAge)));
+    const rad = 4 + t * r.maxRadius;
+    const alpha = (1 - t) * 0.78;
+    ctx.strokeStyle = `rgba(224, 242, 254, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = 1.6 - t * 0.8;
+    ctx.beginPath();
+    ctx.ellipse(r.x, r.y, rad, rad * 0.56, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (t > 0.22) {
+      const innerRad = Math.max(2, rad - 5);
+      ctx.strokeStyle = `rgba(103, 232, 249, ${(alpha * 0.6).toFixed(3)})`;
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, innerRad, innerRad * 0.56, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws the moving ropes, oak seat, and seated player sprite rotating around the top crossbar pivot
+ * of the 3x2 garden swing. Supports full 360-degree overhead loops when spammed really fast!
+ */
+export function drawActiveSwingRider(
+  ctx: CanvasRenderingContext2D,
+  worldX: number,
+  worldY: number,
+  angle: number,
+  riderSprite: HTMLCanvasElement,
+  omega: number,
+): void {
+  const def = getFurnitureDef('garden_swing');
+  const w = def.tileW * TILE_SIZE;
+  const pivotX = Math.round(worldX + w * 0.5);
+  const pivotY = Math.round(worldY + 10);
+  const ropeLen = 36;
+
+  // Dynamic motion trail arc when swinging really fast
+  const absSpeed = Math.abs(omega);
+  if (absSpeed > 4.2) {
+    ctx.save();
+    ctx.strokeStyle = `rgba(253, 230, 138, ${Math.min(0.42, (absSpeed - 4.2) * 0.06).toFixed(3)})`;
+    ctx.lineWidth = 3;
+    const dir = omega >= 0 ? -1 : 1;
+    ctx.beginPath();
+    ctx.arc(
+      pivotX,
+      pivotY,
+      ropeLen,
+      Math.PI / 2 - angle,
+      Math.PI / 2 - angle + dir * Math.min(0.95, absSpeed * 0.1),
+      dir < 0,
+    );
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Rotate ropes, seat, and seated player together around the crossbar pivot!
+  ctx.save();
+  ctx.translate(pivotX, pivotY);
+  // Swing left/right cleanly in 2D front-elevation pendulum (PI = straight upside down above the bar!)
+  ctx.rotate(-angle);
+
+  // Ropes
+  ctx.strokeStyle = '#fde68a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-18, 0);
+  ctx.lineTo(-18, ropeLen);
+  ctx.moveTo(18, 0);
+  ctx.lineTo(18, ropeLen);
+  ctx.stroke();
+
+  // Wide oak seat plank
+  ctx.fillStyle = '#78350f';
+  ctx.fillRect(-25, ropeLen - 2, 50, 8);
+  ctx.fillStyle = '#b45309';
+  ctx.fillRect(-23, ropeLen - 1, 46, 3);
+
+  // Seated player sprite riding on the plank (hands gripping ropes!)
+  ctx.drawImage(riderSprite, -14, ropeLen - 24, 28, 28);
+  // Little gripping hands on ropes
+  ctx.fillStyle = '#f5cfa0';
+  ctx.fillRect(-20, ropeLen - 12, 5, 5);
+  ctx.fillRect(15, ropeLen - 12, 5, 5);
+
+  ctx.restore();
+}
+

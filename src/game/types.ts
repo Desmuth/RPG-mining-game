@@ -523,5 +523,9 @@ export interface HudSnapshot {
   placedFurniture?: Array<{ instanceId: string; id: string; tx: number; ty: number }>;
   placingFurnitureId?: string | null;
   houseSleeping?: boolean;
+  swingActive?: boolean;
+  swingLoops?: number;
+  swingSpeedPct?: number;
+  marshmallowModalOpen?: boolean;
   stats: RunStats;
 }

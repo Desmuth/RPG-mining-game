@@ -123,11 +123,11 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
   {
     id: 'garden_swing',
     name: 'Oak Garden Swing',
-    description: 'Hop onto the wooden swing for a gentle swaying breeze!',
+    description: 'Sit down and spam Pump to fly higher — spin really fast for a full 360° loop!',
     functional: true,
     functionalLabel: 'Swing',
-    tileW: 2,
-    tileH: 1,
+    tileW: 3,
+    tileH: 2,
     unlockGold: 450,
     unlockOres: { iron: 6, nickel: 4 },
     buildGold: 280,
@@ -489,3 +489,202 @@ export function normalizeHouseState(parsed: {
 
   return { unlockedBlueprints, ownedFurniture, placedFurniture };
 }
+
+// ---------------------------------------------------------------------------
+// Pool Water Bounds (inner recessed water inside the 3x2 stone deck border)
+// ---------------------------------------------------------------------------
+export const POOL_BORDER_PX = 8;
+
+export function getPoolWaterRect(
+  tx: number,
+  ty: number,
+  tileSize = 32,
+): { x: number; y: number; w: number; h: number } {
+  const def = FURNITURE_BY_ID.garden_pool;
+  return {
+    x: tx * tileSize + POOL_BORDER_PX,
+    y: ty * tileSize + POOL_BORDER_PX,
+    w: def.tileW * tileSize - POOL_BORDER_PX * 2,
+    h: def.tileH * tileSize - POOL_BORDER_PX * 2,
+  };
+}
+
+export function getPoolContainingPoint(
+  px: number,
+  py: number,
+  placed: readonly PlacedFurniture[],
+  tileSize = 32,
+): { instanceId: string; rect: { x: number; y: number; w: number; h: number } } | null {
+  for (const pf of placed) {
+    if (pf.id !== 'garden_pool') continue;
+    const rect = getPoolWaterRect(pf.tx, pf.ty, tileSize);
+    if (px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h) {
+      return { instanceId: pf.instanceId, rect };
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Garden Swing Pendulum Physics (supports full 360-degree overhead loops!)
+// ---------------------------------------------------------------------------
+export interface SwingState {
+  instanceId: string;
+  /** Unwrapped angle in radians (0 = resting straight down, ±PI = straight upside down) */
+  angle: number;
+  /** Angular velocity in radians/sec */
+  omega: number;
+  /** Completed full 360° loops over the top bar */
+  fullLoops: number;
+  /** Highest absolute angle bucket crossed for loop counting */
+  lastLoopIndex: number;
+  /** Peak |angle| reached during this session (0..PI+) */
+  peakAngle: number;
+}
+
+export const SWING_GRAVITY = 11.5;
+export const SWING_DAMPING = 0.62;
+export const SWING_MAX_OMEGA = 11.5;
+export const SWING_PUMP_IMPULSE = 2.85;
+
+export function createSwingState(instanceId: string): SwingState {
+  return {
+    instanceId,
+    angle: 0.14,
+    omega: 1.6,
+    fullLoops: 0,
+    lastLoopIndex: 0,
+    peakAngle: 0.14,
+  };
+}
+
+export function pumpSwing(state: SwingState): SwingState {
+  // Always push in the direction of motion (or forward if nearly paused)
+  const dir = state.omega >= -0.25 && state.angle >= -Math.PI ? (state.omega >= 0 ? 1 : -1) : state.omega >= 0 ? 1 : -1;
+  const speedBoost = Math.abs(state.angle) < 0.7 ? 1.15 : 1.0;
+  const nextOmega = Math.max(
+    -SWING_MAX_OMEGA,
+    Math.min(SWING_MAX_OMEGA, state.omega + dir * SWING_PUMP_IMPULSE * speedBoost),
+  );
+  return { ...state, omega: nextOmega };
+}
+
+export function stepSwingPhysics(
+  state: SwingState,
+  dt: number,
+): { next: SwingState; completedLoop: boolean } {
+  const clampedDt = Math.min(0.05, Math.max(0, dt));
+  const alpha = -SWING_GRAVITY * Math.sin(state.angle) - SWING_DAMPING * state.omega;
+  let omega = state.omega + alpha * clampedDt;
+  omega = Math.max(-SWING_MAX_OMEGA, Math.min(SWING_MAX_OMEGA, omega));
+  const angle = state.angle + omega * clampedDt;
+
+  // Count a full loop every time the rider crosses straight upside down (odd multiples of PI)
+  const prevTop = Math.floor((state.angle + Math.PI) / (Math.PI * 2));
+  const nextTop = Math.floor((angle + Math.PI) / (Math.PI * 2));
+  const completedLoop = nextTop !== prevTop;
+  const fullLoops = state.fullLoops + (completedLoop ? Math.abs(nextTop - prevTop) : 0);
+
+  return {
+    next: {
+      ...state,
+      angle,
+      omega,
+      fullLoops,
+      lastLoopIndex: nextTop,
+      peakAngle: Math.max(state.peakAngle, Math.abs(angle)),
+    },
+    completedLoop,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 5-Second Marshmallow Roasting Minigame Pure Logic
+// ---------------------------------------------------------------------------
+export const MARSHMALLOW_ROAST_DURATION = 5.0;
+
+export type MarshmallowTierId =
+  | 'ice_cold'
+  | 'cold'
+  | 'lukewarm'
+  | 'warm'
+  | 'hot'
+  | 'golden'
+  | 'golden_brown'
+  | 'brown'
+  | 'burnt';
+
+export interface MarshmallowTier {
+  id: MarshmallowTierId;
+  label: string;
+  minRoast: number;
+  color: string;
+  badgeColor: string;
+  perfect?: boolean;
+  blurb: string;
+}
+
+export const MARSHMALLOW_TIERS: readonly MarshmallowTier[] = [
+  { id: 'ice_cold', label: 'Ice Cold', minRoast: 0.0, color: '#dbeafe', badgeColor: '#60a5fa', blurb: 'Still chilly straight from the bag!' },
+  { id: 'cold', label: 'Cold', minRoast: 0.06, color: '#f1f5f9', badgeColor: '#94a3b8', blurb: 'Barely felt the warmth of the embers.' },
+  { id: 'lukewarm', label: 'Lukewarm', minRoast: 0.18, color: '#fefce8', badgeColor: '#cbd5e1', blurb: 'Softly warming up — get closer next time!' },
+  { id: 'warm', label: 'Warm', minRoast: 0.32, color: '#fef08a', badgeColor: '#fde047', blurb: 'Getting cozy and squishy!' },
+  { id: 'hot', label: 'Hot', minRoast: 0.46, color: '#fde047', badgeColor: '#facc15', blurb: 'Steam rising — almost golden!' },
+  { id: 'golden', label: 'Golden', minRoast: 0.58, color: '#f59e0b', badgeColor: '#fbbf24', blurb: 'Ooh, crisp golden glow!' },
+  { id: 'golden_brown', label: 'Golden Brown', minRoast: 0.70, color: '#b45309', badgeColor: '#f59e0b', perfect: true, blurb: 'PERFECT! Gooey inside, toasted perfection!' },
+  { id: 'brown', label: 'Brown', minRoast: 0.82, color: '#5c2d16', badgeColor: '#c2410c', blurb: 'A touch over-toasted, still tasty!' },
+  { id: 'burnt', label: 'Burnt', minRoast: 0.93, color: '#1c1917', badgeColor: '#ef4444', blurb: 'Oops! Charred to a smoky crisp!' },
+];
+
+/**
+ * Heat rate per second based on normalized distance from the flame (0 = right in flames, 1 = far away).
+ * - Right in the flame (d=0): ~0.58/s (burns fast in ~1.7s!)
+ * - Mid-sweet spot (d=0.5): ~0.16/s (reaches Golden Brown ~0.76 in ~4.8s!)
+ * - Far away (d=1.0): ~0.006/s (stays Ice Cold after 5s!)
+ */
+export function getMarshmallowHeatRate(distance: number): number {
+  const d = Math.max(0, Math.min(1, distance));
+  return 0.006 + Math.pow(1 - d, 2.2) * 0.58;
+}
+
+export function getMarshmallowDoneness(roast: number): MarshmallowTier {
+  const r = Math.max(0, Math.min(1, roast));
+  let chosen = MARSHMALLOW_TIERS[0];
+  for (const tier of MARSHMALLOW_TIERS) {
+    if (r >= tier.minRoast) {
+      chosen = tier;
+    }
+  }
+  return chosen;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+export function getMarshmallowColor(roast: number): string {
+  const r = Math.max(0, Math.min(1, roast));
+  let low = MARSHMALLOW_TIERS[0];
+  let high = MARSHMALLOW_TIERS[MARSHMALLOW_TIERS.length - 1];
+  for (let i = 0; i < MARSHMALLOW_TIERS.length - 1; i++) {
+    if (r >= MARSHMALLOW_TIERS[i].minRoast && r <= MARSHMALLOW_TIERS[i + 1].minRoast) {
+      low = MARSHMALLOW_TIERS[i];
+      high = MARSHMALLOW_TIERS[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(0.0001, high.minRoast - low.minRoast);
+  const t = Math.max(0, Math.min(1, (r - low.minRoast) / span));
+  const [r1, g1, b1] = hexToRgb(low.color);
+  const [r2, g2, b2] = hexToRgb(high.color);
+  const rr = Math.round(r1 + (r2 - r1) * t);
+  const gg = Math.round(g1 + (g2 - g1) * t);
+  const bb = Math.round(b1 + (b2 - b1) * t);
+  return `rgb(${rr}, ${gg}, ${bb})`;
+}
+

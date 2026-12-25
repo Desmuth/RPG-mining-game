@@ -8,6 +8,7 @@ import { FurnaceModal } from './components/FurnaceModal';
 import { GameHud } from './components/GameHud';
 import { GameOverModal } from './components/GameOverModal';
 import { GemForgeModal } from './components/GemForgeModal';
+import { MarshmallowModal } from './components/MarshmallowModal';
 import { NeighborModal } from './components/NeighborModal';
 import { PauseModal } from './components/PauseModal';
 import { PvpArena } from './components/PvpArena';
@@ -1293,6 +1294,22 @@ export default function App() {
     engineRef.current?.cancelPlacingFurniture();
   };
 
+  const handlePumpSwing = () => {
+    engineRef.current?.pumpCurrentSwing();
+  };
+
+  const handleStopSwing = () => {
+    engineRef.current?.stopSwinging();
+  };
+
+  const handleCloseMarshmallow = () => {
+    engineRef.current?.setMarshmallowModalOpen(false);
+  };
+
+  const handleCompleteMarshmallow = (tierLabel: string, perfect: boolean) => {
+    engineRef.current?.completeMarshmallowRoast(tierLabel, perfect);
+  };
+
   const handleRollRace = () => {
     const res = engineRef.current?.rollNewRace();
     if (!res) {
@@ -1657,6 +1674,57 @@ export default function App() {
           onPickUpPlaced={handlePickUpFurniture}
           onClose={handleCloseBlueprints}
         />
+      )}
+
+      {hud.phase === 'playing' && hud.marshmallowModalOpen && (
+        <MarshmallowModal
+          onComplete={handleCompleteMarshmallow}
+          onClose={handleCloseMarshmallow}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.swingActive && (
+        <div
+          data-testid="swing-controls"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-3 flex flex-wrap items-center justify-center gap-3 border-[#fde68a]/80 bg-[#1f1510]/95"
+        >
+          <div className="flex flex-col gap-1 min-w-[110px]">
+            <div className="flex items-center justify-between text-[10px] font-pixel text-[#fde68a]">
+              <span>Momentum</span>
+              <span>{hud.swingSpeedPct ?? 0}%</span>
+            </div>
+            <div className="h-2 w-full bg-[#0e090a] border border-[#5c3a21] overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-[#f59e0b] via-[#fde047] to-[#38bdf8] transition-all duration-75"
+                style={{ width: `${hud.swingSpeedPct ?? 0}%` }}
+              />
+            </div>
+          </div>
+          {(hud.swingLoops ?? 0) > 0 && (
+            <span
+              data-testid="swing-loop-badge"
+              className="px-2 py-1 text-[10px] font-pixel border border-[#38bdf8] bg-[#082f49] text-[#7dd3fc]"
+            >
+              360° ×{hud.swingLoops}
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid="swing-pump-btn"
+            onClick={handlePumpSwing}
+            className="px-4 py-2 font-pixel text-xs bg-[#d97706] hover:bg-[#f59e0b] active:scale-95 border-2 border-[#fef3c7] text-[#140e0a] font-bold cursor-pointer select-none"
+          >
+            PUMP! [Space]
+          </button>
+          <button
+            type="button"
+            data-testid="swing-exit-btn"
+            onClick={handleStopSwing}
+            className="hearth-slot px-3 py-2 text-[10px] font-pixel text-[#e7ded3] hover:border-[#fde68a] cursor-pointer"
+          >
+            Hop Off [Esc]
+          </button>
+        </div>
       )}
 
       {hud.phase === 'playing' && hud.placingFurnitureId && (

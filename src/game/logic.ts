@@ -2237,6 +2237,22 @@ export function computeMiningHit(
   };
 }
 
+/**
+ * Mining an ore whose required tier exceeds the pickaxe's unlockTier yields
+ * only a quarter (25%) of the normal drop amount.
+ */
+export function applyUnderTieredMiningDropPenalty(
+  amount: number,
+  effective: boolean,
+  roll = 0.5,
+): number {
+  const safeAmount = Math.max(0, Math.round(amount));
+  if (effective || safeAmount === 0) return safeAmount;
+  const scaled = safeAmount * 0.25;
+  const whole = Math.floor(scaled);
+  return whole + (roll < scaled - whole ? 1 : 0);
+}
+
 export const GEM_UPGRADE_COSTS: Record<number, number> = {
   1: 3,
   2: 6,
@@ -3340,6 +3356,18 @@ const NEIGHBOR_EXACT_BOTCHED_LINES: Array<{ name: string; line: string }> = [
   },
 ];
 
+export function doesAlloyMatchNeighborRequest(
+  alloy: ForgedAlloy | null | undefined,
+  req: NeighborRequest['requirement'],
+): boolean {
+  if (!alloy || req.kind !== 'alloy' || !req.alloyName) return false;
+  const target = req.alloyName.trim().toLowerCase();
+  const actual = alloy.name.trim().toLowerCase();
+  if (actual === target) return true;
+  const stripped = target.replace(/\s*alloy$/i, '').trim();
+  return Boolean(stripped && actual.includes(stripped));
+}
+
 export function doesItemMatchNeighborRequest(
   item: ForgedGearItem | null | undefined,
   req: NeighborRequest['requirement'],
@@ -3360,6 +3388,30 @@ export function doesItemMatchNeighborRequest(
       );
     case 'category':
       return req.category !== undefined && item.category === req.category;
+    case 'min_quality': {
+      if (req.category && item.category !== req.category) return false;
+      if (req.weaponType && (item.category !== 'weapon' || getWeaponType(item) !== req.weaponType)) {
+        return false;
+      }
+      const minPts = req.minQualityPoints ?? 26;
+      return (item.qualityPoints ?? 0) >= minPts;
+    }
+    case 'material': {
+      if (!req.materialName) return false;
+      if (req.category && item.category !== req.category) return false;
+      const needle = req.materialName.trim().toLowerCase();
+      const mat = (item.materialName ?? '').trim().toLowerCase();
+      const name = (item.name ?? '').trim().toLowerCase();
+      return mat.includes(needle) || name.includes(needle);
+    }
+    case 'alloy': {
+      if (!req.alloyName) return false;
+      const needle = req.alloyName.trim().toLowerCase().replace(/\s*alloy$/i, '').trim();
+      if (!needle) return false;
+      const mat = (item.materialName ?? '').trim().toLowerCase();
+      const name = (item.name ?? '').trim().toLowerCase();
+      return mat.includes(needle) || name.includes(needle);
+    }
     default:
       return false;
   }
@@ -3383,13 +3435,13 @@ export function generateNeighborRequest(
   const persona = NEIGHBOR_PERSONAS[Math.floor(rng() * NEIGHBOR_PERSONAS.length)];
   const fenceSpotIndex = rng() < 0.5 ? 0 : 1;
 
-  // Choose an oddly specific request (heavily favors hilarious botched crafts!)
+  // Choose from a wide variety of requests: botched curios, weapon types, quality tiers, materials, and alloys
   const reqRoll = rng();
   let requirement: NeighborRequest['requirement'];
   let dialogue: string;
   let weirdBonus = 1.0;
 
-  if (reqRoll < 0.62) {
+  if (reqRoll < 0.28) {
     const pick =
       NEIGHBOR_EXACT_BOTCHED_LINES[
         Math.floor(rng() * NEIGHBOR_EXACT_BOTCHED_LINES.length)
@@ -3401,7 +3453,7 @@ export function generateNeighborRequest(
     };
     dialogue = pick.line;
     weirdBonus = 1.45;
-  } else if (reqRoll < 0.8) {
+  } else if (reqRoll < 0.40) {
     requirement = {
       kind: 'botched_any',
       label: 'Any Botched Gear (Negative Quality)',
@@ -3409,7 +3461,7 @@ export function generateNeighborRequest(
     dialogue =
       'I collect gloriously terrible smithing disasters! Bring me anything forged below 0 quality.';
     weirdBonus = 1.15;
-  } else {
+  } else if (reqRoll < 0.56) {
     const wtPool: WeaponType[] = ['greataxe', 'katana', 'dagger'];
     const wt = wtPool[Math.floor(rng() * wtPool.length)];
     const wtLabel = WEAPON_TYPE_STATS[wt].label;
@@ -3425,6 +3477,62 @@ export function generateNeighborRequest(
           ? 'Could I borrow a Katana for dramatic melon slicing? Keep it hush-hush.'
           : 'Just need a tidy Dagger for opening way too many mail parcels.';
     weirdBonus = 0.95;
+  } else if (reqRoll < 0.72) {
+    const qualityTiers: Array<{ label: string; minPts: number; bonus: number }> = [
+      { label: 'Fine', minPts: 26, bonus: 1.05 },
+      { label: 'Superior', minPts: 44, bonus: 1.2 },
+      ...(maxDepthReached >= 4 ? [{ label: 'Masterwork', minPts: 62, bonus: 1.38 }] : []),
+    ];
+    const q = qualityTiers[Math.floor(rng() * qualityTiers.length)];
+    const catPool: Array<GearCategory | undefined> = ['weapon', 'pickaxe', 'armor', undefined];
+    const cat = catPool[Math.floor(rng() * catPool.length)];
+    const catLabel =
+      cat === 'weapon' ? 'Weapon' : cat === 'pickaxe' ? 'Pickaxe' : cat === 'armor' ? 'Armor' : 'Gear';
+    requirement = {
+      kind: 'min_quality',
+      label: `${q.label}+ ${catLabel} (${q.minPts}+ pts)`,
+      minQualityPoints: q.minPts,
+      minQualityLabel: q.label,
+      category: cat,
+    };
+    dialogue = `My standards went up this week. Bring me any ${catLabel.toLowerCase()} of at least ${q.label} quality (${q.minPts}+ pts)!`;
+    weirdBonus = q.bonus;
+  } else if (reqRoll < 0.87 || maxDepthReached < 2) {
+    const matPool: OreId[] = ['copper', 'tin', 'iron', 'zinc'];
+    if (maxDepthReached >= 4) matPool.push('nickel', 'silver');
+    if (maxDepthReached >= 8) matPool.push('gold', 'titanium');
+    if (maxDepthReached >= 14) matPool.push('platinum', 'orichalcum');
+    if (maxDepthReached >= 20) matPool.push('mythril', 'emberite');
+    const oreId = matPool[Math.floor(rng() * matPool.length)];
+    const matName = ORES[oreId].shortName;
+    const catPool: Array<GearCategory | undefined> = ['weapon', 'pickaxe', 'armor', undefined];
+    const cat = catPool[Math.floor(rng() * catPool.length)];
+    const catLabel =
+      cat === 'weapon' ? 'Weapon' : cat === 'pickaxe' ? 'Pickaxe' : cat === 'armor' ? 'Armor' : 'Gear';
+    requirement = {
+      kind: 'material',
+      label: `${matName} ${catLabel}`,
+      materialName: matName,
+      category: cat,
+    };
+    dialogue = `I heard ${matName} matches my shutters. Forge me a ${matName} ${catLabel.toLowerCase()} and I'll make it worth your while!`;
+    weirdBonus = 1.1;
+  } else {
+    const alloyPool: Array<{ name: string; bonus: number }> = [
+      { name: 'Bronze Alloy', bonus: 1.15 },
+      { name: 'Brass Alloy', bonus: 1.18 },
+    ];
+    if (maxDepthReached >= 5) alloyPool.push({ name: 'Invar Alloy', bonus: 1.25 });
+    if (maxDepthReached >= 9) alloyPool.push({ name: 'Electrum Alloy', bonus: 1.32 });
+    if (maxDepthReached >= 18) alloyPool.push({ name: 'Dragonsteel Alloy', bonus: 1.48 });
+    const pick = alloyPool[Math.floor(rng() * alloyPool.length)];
+    requirement = {
+      kind: 'alloy',
+      label: `${pick.name} (Ingot or Forged Gear)`,
+      alloyName: pick.name,
+    };
+    dialogue = `My cousin swears by ${pick.name}. Bring me a smelted ${pick.name} ingot or gear forged with it!`;
+    weirdBonus = pick.bonus;
   }
 
   // Pick a juicy reward: high-level gem, big gold pile, or rare/mythical ore

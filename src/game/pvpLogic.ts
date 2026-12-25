@@ -672,9 +672,9 @@ function applyPvpDamage(
         });
       }
     } else if (def.element === 'ice') {
+      // In 1v1 PvP, Sapphire only applies normal slowing (chill), never a full freeze.
       defender.chillTimer = Math.max(defender.chillTimer, gem.evolved ? 3.4 : 2.2);
       if (gem.evolved) {
-        defender.freezeTimer = Math.max(defender.freezeTimer, 1.0);
         state.hazards.push({
           id: state.nextId++,
           owner: attacker.side,
@@ -687,7 +687,7 @@ function applyPvpDamage(
           tickAccum: 0,
           dps: 0,
         });
-        pushFloat(state, defender.x, defender.y - 34, 'FROZEN!', '#7dd3fc');
+        pushFloat(state, defender.x, defender.y - 34, 'SLOWED!', '#7dd3fc');
       }
     } else if (def.element === 'poison') {
       defender.poisonTimer = Math.max(defender.poisonTimer, gem.evolved ? 4.5 : 3.5);
@@ -756,13 +756,13 @@ function applyPvpDamage(
           pushFloat(state, dg.x, dg.y - 14, 'REFLECT!', '#c7d2fe');
         }
       }
-      // Pull rival in front of weapon & briefly lock attacks
-      const nx = defender.x + (cluster.x - defender.x) * 0.72;
-      const ny = defender.y + (cluster.y - defender.y) * 0.72;
-      const clamped = clampArena(nx, ny);
-      defender.x = clamped.x;
-      defender.y = clamped.y;
-      defender.gravityLockTimer = Math.max(defender.gravityLockTimer, 0.5);
+      // In 1v1 PvP, Onyx cannot pull/displace players, but still reflects daggers and deals pull pulse damage.
+      if (defender.invulnTimer <= 0 && defender.hp > 0) {
+        const pullDmg = Math.max(4, Math.round(rawElem * 0.45));
+        defender.hp = Math.max(0, defender.hp - pullDmg);
+        defender.hurtFlashTimer = 0.08;
+        pushFloat(state, defender.x, defender.y - 24, `GRAVITY -${pullDmg}`, '#c7d2fe');
+      }
       state.hazards.push({
         id: state.nextId++,
         owner: attacker.side,
@@ -1139,10 +1139,7 @@ export function stepPvpSimulation(
           const dmg = Math.max(8, Math.round(h.dps));
           target.hp = Math.max(0, target.hp - dmg);
           target.hurtFlashTimer = 0.12;
-          const ang = Math.atan2(target.y - h.y, target.x - h.x);
-          const pushed = clampArena(target.x + Math.cos(ang) * 44, target.y + Math.sin(ang) * 44);
-          target.x = pushed.x;
-          target.y = pushed.y;
+          // No push knockback on players in 1v1 PvP — implode damage still applies!
           pushFloat(state, target.x, target.y - 26, `IMPLODE -${dmg}`, '#f5d0fe');
         }
       }

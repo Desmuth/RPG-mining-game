@@ -19,6 +19,8 @@ import { TouchControls } from './components/TouchControls';
 import { TradeModal } from './components/TradeModal';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import {
+  canTeamEnterDepth,
+  canTeamEnterSpace,
   castCoopVote,
   createCoopVote,
   createEmptyTradeOffer,
@@ -283,6 +285,22 @@ export default function App() {
     });
   };
 
+  const checkTeamGateForVote = (kind: CoopVoteKind, targetDepth: number): { ok: boolean; reason: string | null } => {
+    const members = coopMembersRef.current;
+    if (members.length <= 1) return { ok: true, reason: null };
+    if (kind === 'enter_space') {
+      return canTeamEnterSpace(members);
+    }
+    if (kind === 'enter_cave') {
+      return canTeamEnterDepth(members, targetDepth);
+    }
+    if (kind === 'descend' && targetDepth > 1) {
+      // Allow advancing one floor forward together once everyone reached the current floor.
+      return canTeamEnterDepth(members, targetDepth - 1);
+    }
+    return { ok: true, reason: null };
+  };
+
   const startCoopVoteAsHost = (
     kind: CoopVoteKind,
     targetDepth: number,
@@ -291,6 +309,11 @@ export default function App() {
     proposerName: string,
   ) => {
     if (coopVoteRef.current) return;
+    const gate = checkTeamGateForVote(kind, targetDepth);
+    if (!gate.ok) {
+      engineRef.current?.showToast(gate.reason ?? 'A teammate has not unlocked that area yet.');
+      return;
+    }
     const ids = coopMembersRef.current.map((m) => m.id);
     if (ids.length <= 1) {
       if (kind === 'enter_cave' || kind === 'descend') {
@@ -315,6 +338,13 @@ export default function App() {
     coopVoteRef.current = vote;
     setCoopVote(vote);
     coopNetRef.current?.broadcast({ type: 'coop:vote_sync', vote });
+    engineRef.current?.showToast(
+      kind === 'enter_space'
+        ? 'Vote started: Waiting for teammates to enter Space...'
+        : kind === 'enter_dungeon'
+          ? 'Vote started: Waiting for teammates to enter Dungeon...'
+          : `Vote started: Waiting for teammates to enter Depth ${targetDepth}...`,
+    );
   };
 
   const applyCoopVoteDecisionAsHost = (
@@ -446,6 +476,12 @@ export default function App() {
             Math.abs((member?.luckBonus ?? 0) - msg.pose.luckBonus) > 0.001;
           const toolChanged =
             msg.pose.activeTool !== undefined && member?.activeTool !== msg.pose.activeTool;
+          const depthUnlockChanged =
+            typeof msg.pose.maxDepthReached === 'number' &&
+            (member?.maxDepthReached ?? 1) !== msg.pose.maxDepthReached;
+          const spaceUnlockChanged =
+            typeof msg.pose.spacePortalUnlocked === 'boolean' &&
+            Boolean(member?.spacePortalUnlocked) !== msg.pose.spacePortalUnlocked;
           if (
             member &&
             (member.zone !== msg.pose.zone ||
@@ -454,7 +490,9 @@ export default function App() {
               member.maxHp !== msg.pose.maxHp ||
               member.isForging !== msg.pose.isForging ||
               luckChanged ||
-              toolChanged)
+              toolChanged ||
+              depthUnlockChanged ||
+              spaceUnlockChanged)
           ) {
             const nextSummary = coopMembersRef.current.map((m) =>
               m.id === msg.pose.id
@@ -468,6 +506,8 @@ export default function App() {
                     luckBonus: msg.pose.luckBonus ?? m.luckBonus,
                     activeTool: msg.pose.activeTool ?? m.activeTool,
                     weaponType: msg.pose.weaponType ?? m.weaponType,
+                    maxDepthReached: msg.pose.maxDepthReached ?? m.maxDepthReached,
+                    spacePortalUnlocked: msg.pose.spacePortalUnlocked ?? m.spacePortalUnlocked,
                   }
                 : m,
             );
@@ -662,6 +702,11 @@ export default function App() {
         }
       },
       onRequestVote: (kind: CoopVoteKind, targetDepth: number, seed: number) => {
+        const gate = checkTeamGateForVote(kind, targetDepth);
+        if (!gate.ok) {
+          engineRef.current?.showToast(gate.reason ?? 'A teammate has not unlocked that area yet.');
+          return;
+        }
         const proposerId = coopSelfIdRef.current || 'local';
         const proposerName = coopNameRef.current || 'Blacksmith';
         if (coopRoleRef.current === 'host') {
@@ -675,6 +720,13 @@ export default function App() {
             proposerId,
             proposerName,
           });
+          engineRef.current?.showToast(
+            kind === 'enter_space'
+              ? 'Vote requested: Waiting for teammates to enter Space...'
+              : kind === 'enter_dungeon'
+                ? 'Vote requested: Waiting for teammates to enter Dungeon...'
+                : `Vote requested: Waiting for teammates to enter Depth ${targetDepth}...`,
+          );
         }
       },
     });
@@ -752,6 +804,11 @@ export default function App() {
       setCoopOpen(false);
       return;
     }
+    const gate = checkTeamGateForVote('enter_cave', targetDepth);
+    if (!gate.ok) {
+      engineRef.current?.showToast(gate.reason ?? 'A teammate has not unlocked that depth yet.');
+      return;
+    }
     if (coopRoleRef.current === 'host') {
       startCoopVoteAsHost(
         'enter_cave',
@@ -770,6 +827,7 @@ export default function App() {
         proposerId: coopSelfIdRef.current || 'guest',
         proposerName: coopNameRef.current || 'Ally',
       });
+      engineRef.current?.showToast(`Vote requested: Waiting for teammates to enter Depth ${targetDepth}...`);
       setCoopOpen(false);
     }
   };
@@ -1409,10 +1467,10 @@ export default function App() {
   };
 
   const handleFulfillNeighbor = (
-    source: 'backpack' | 'weapon' | 'pickaxe' | 'armor',
-    backpackIndex?: number,
+    source: 'backpack' | 'weapon' | 'pickaxe' | 'armor' | 'alloy',
+    index?: number,
   ) => {
-    engineRef.current?.fulfillNeighborRequest(source, backpackIndex);
+    engineRef.current?.fulfillNeighborRequest(source, index);
   };
 
   const handleDismissNeighbor = () => {

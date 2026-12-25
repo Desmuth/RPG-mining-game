@@ -2,32 +2,40 @@ import React from 'react';
 import { X, Coins } from 'lucide-react';
 import { GEMS, ORES } from '../game/data';
 import {
+  doesAlloyMatchNeighborRequest,
   doesItemMatchNeighborRequest,
   formatNeighborReward,
   getGearDurability,
   getGearMaxDurability,
   getWeaponType,
 } from '../game/logic';
-import type { ForgedGearItem, HudSnapshot, NeighborRequest } from '../game/types';
+import type { ForgedAlloy, ForgedGearItem, HudSnapshot, NeighborRequest } from '../game/types';
 import { ElementGemIcon, OreGemIcon, PickaxeIcon, WeaponIcon } from './PixelIcons';
 
 interface NeighborModalProps {
   neighbor: NeighborRequest;
   hud: HudSnapshot;
   onFulfill: (
-    source: 'backpack' | 'weapon' | 'pickaxe' | 'armor',
-    backpackIndex?: number,
+    source: 'backpack' | 'weapon' | 'pickaxe' | 'armor' | 'alloy',
+    index?: number,
   ) => void;
   onDismiss: () => void;
   onClose: () => void;
 }
 
-interface CandidateMatch {
-  source: 'backpack' | 'weapon' | 'pickaxe' | 'armor';
-  backpackIndex?: number;
-  label: string;
-  item: ForgedGearItem;
-}
+type CandidateMatch =
+  | {
+      source: 'backpack' | 'weapon' | 'pickaxe' | 'armor';
+      index?: number;
+      label: string;
+      item: ForgedGearItem;
+    }
+  | {
+      source: 'alloy';
+      index: number;
+      label: string;
+      alloy: ForgedAlloy;
+    };
 
 export const NeighborModal: React.FC<NeighborModalProps> = ({
   neighbor,
@@ -38,9 +46,16 @@ export const NeighborModal: React.FC<NeighborModalProps> = ({
 }) => {
   const matches: CandidateMatch[] = [];
 
+  if (neighbor.requirement.kind === 'alloy') {
+    hud.alloys.forEach((alloy, idx) => {
+      if (doesAlloyMatchNeighborRequest(alloy, neighbor.requirement)) {
+        matches.push({ source: 'alloy', index: idx, label: 'Smelted Alloy', alloy });
+      }
+    });
+  }
   hud.backpackGear.forEach((item, idx) => {
     if (doesItemMatchNeighborRequest(item, neighbor.requirement)) {
-      matches.push({ source: 'backpack', backpackIndex: idx, label: 'In Backpack', item });
+      matches.push({ source: 'backpack', index: idx, label: 'In Backpack', item });
     }
   });
   if (doesItemMatchNeighborRequest(hud.weapon, neighbor.requirement)) {
@@ -142,6 +157,18 @@ export const NeighborModal: React.FC<NeighborModalProps> = ({
                 <div className="text-[11px] text-[#b9afa5]">
                   Tip: Botch a forge below 0 quality points to craft silly gear!
                 </div>
+              ) : neighbor.requirement.kind === 'min_quality' ? (
+                <div className="text-[11px] text-[#b9afa5]">
+                  Tip: Land Great/God Hits and hit the Quench bullseye to reach higher quality!
+                </div>
+              ) : neighbor.requirement.kind === 'material' ? (
+                <div className="text-[11px] text-[#b9afa5]">
+                  Tip: Forge gear using {neighbor.requirement.materialName} ore in your crucible.
+                </div>
+              ) : neighbor.requirement.kind === 'alloy' ? (
+                <div className="text-[11px] text-[#b9afa5]">
+                  Tip: Smelt {neighbor.requirement.alloyName} in the Alloy Furnace — trade the ingot or gear forged with it!
+                </div>
               ) : null}
             </div>
 
@@ -176,7 +203,7 @@ export const NeighborModal: React.FC<NeighborModalProps> = ({
           {/* Matching items */}
           <div className="space-y-2">
             <div className="font-pixel text-[11px] uppercase tracking-wider text-[#d6cec4]">
-              Matching Gear ({matches.length})
+              Matching Items ({matches.length})
             </div>
             {matches.length === 0 ? (
               <div className="hearth-slot p-4 text-xs text-[#b9afa5] text-center">
@@ -186,11 +213,42 @@ export const NeighborModal: React.FC<NeighborModalProps> = ({
             ) : (
               <div className="space-y-2">
                 {matches.map((m, i) => {
+                  if (m.source === 'alloy') {
+                    return (
+                      <div
+                        key={`alloy_${m.index}_${i}`}
+                        className="hearth-slot p-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className="w-6 h-4 shrink-0 border-2 border-[#120d10]"
+                            style={{ backgroundColor: m.alloy.color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-[#fef3c7] truncate">
+                              {m.alloy.name}
+                            </div>
+                            <div className="text-[11px] text-[#b9afa5] font-mono-num">
+                              {m.label} · {m.alloy.rarity} · Pwr {m.alloy.forgePower}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`neighbor-trade-btn-${i}`}
+                          onClick={() => onFulfill('alloy', m.index)}
+                          className="px-4 py-2 bg-[#15803d] hover:bg-[#16a34a] border-2 border-[#86efac] text-[#fef3c7] font-pixel text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          Trade
+                        </button>
+                      </div>
+                    );
+                  }
                   const dur = getGearDurability(m.item);
                   const maxDur = getGearMaxDurability(m.item);
                   return (
                     <div
-                      key={`${m.source}_${m.backpackIndex ?? i}`}
+                      key={`${m.source}_${m.index ?? i}`}
                       className="hearth-slot p-3 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -208,7 +266,7 @@ export const NeighborModal: React.FC<NeighborModalProps> = ({
                       <button
                         type="button"
                         data-testid={`neighbor-trade-btn-${i}`}
-                        onClick={() => onFulfill(m.source, m.backpackIndex)}
+                        onClick={() => onFulfill(m.source, m.index)}
                         className="px-4 py-2 bg-[#15803d] hover:bg-[#16a34a] border-2 border-[#86efac] text-[#fef3c7] font-pixel text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         Trade

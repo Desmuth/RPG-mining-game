@@ -50,13 +50,52 @@ export function getAverageTeamLuck(memberLucks: readonly number[], fallbackLuck 
   return count > 0 ? sum / count : fallbackLuck;
 }
 
-/** Space is now open to teams of up to MAX_COOP_PLAYERS players. */
+/** Space is open to teams up to MAX_COOP_PLAYERS players. */
 export function canEnterSpaceInCoop(teamSize: number): { ok: boolean; reason: string | null } {
   if (teamSize > MAX_COOP_PLAYERS) {
     return {
       ok: false,
       reason: `Max team size in Space is ${MAX_COOP_PLAYERS} players.`,
     };
+  }
+  return { ok: true, reason: null };
+}
+
+/** Verifies every team member has unlocked the Space Portal (Cosmic weapon + Depth 30 Duck Boss). */
+export function canTeamEnterSpace(
+  members: readonly CoopMemberSummary[],
+): { ok: boolean; reason: string | null } {
+  if (members.length > MAX_COOP_PLAYERS) {
+    return {
+      ok: false,
+      reason: `Max team size in Space is ${MAX_COOP_PLAYERS} players.`,
+    };
+  }
+  for (const m of members) {
+    if (!m.spacePortalUnlocked) {
+      return {
+        ok: false,
+        reason: `Cannot enter Space: ${m.name} has not unlocked the Space Portal yet (Cosmic weapon + Depth 30 Duck Boss required).`,
+      };
+    }
+  }
+  return { ok: true, reason: null };
+}
+
+/** Verifies every team member has unlocked the target cave depth before entering/descending. */
+export function canTeamEnterDepth(
+  members: readonly CoopMemberSummary[],
+  targetDepth: number,
+): { ok: boolean; reason: string | null } {
+  const safeTarget = Math.max(1, Math.round(targetDepth));
+  for (const m of members) {
+    const unlocked = Math.max(1, m.maxDepthReached ?? 1);
+    if (unlocked < safeTarget) {
+      return {
+        ok: false,
+        reason: `Cannot enter Depth ${safeTarget}: ${m.name} has only unlocked up to Depth ${unlocked}.`,
+      };
+    }
   }
   return { ok: true, reason: null };
 }
@@ -443,6 +482,8 @@ export interface CoopMemberSummary {
   isHost: boolean;
   isForging: boolean;
   luckBonus?: number;
+  maxDepthReached?: number;
+  spacePortalUnlocked?: boolean;
   activeTool?: 'weapon' | 'pickaxe';
   armorColor: string;
   armorAccent: string;
@@ -470,6 +511,8 @@ export interface CoopPoseSnapshot {
   maxHp: number;
   isForging: boolean;
   luckBonus?: number;
+  maxDepthReached?: number;
+  spacePortalUnlocked?: boolean;
   activeTool?: 'weapon' | 'pickaxe';
   weaponType?: WeaponType;
   pickaxeColor?: string;

@@ -29,7 +29,9 @@ import {
   applyCaveDefeat,
   applyCaveTreasureDefeat,
   applyEnemyDamageReduction,
+  applyUnderTieredMiningDropPenalty,
   bankSatchelToStash,
+  doesAlloyMatchNeighborRequest,
   canDescendCaveFloor,
   canEvolveGem,
   canForgeWithCrucible,
@@ -1636,3 +1638,83 @@ test('Caves are larger (58x44), contain more monsters & ores, and hide secret du
   assert.ok(totalEnemies / trials >= 9, `expected larger enemy count per floor, got ${totalEnemies / trials}`);
   assert.ok(totalOres / trials >= 7, `expected larger ore rock count per floor, got ${totalOres / trials}`);
 });
+
+test('under-tiered pickaxe mining drops only a quarter (25%) of ore drops', () => {
+  assert.equal(applyUnderTieredMiningDropPenalty(8, true, 0.5), 8);
+  assert.equal(applyUnderTieredMiningDropPenalty(8, false, 0.5), 2);
+  assert.equal(applyUnderTieredMiningDropPenalty(12, false, 0.9), 3);
+  // Fractional drops round probabilistically so average stays 25%
+  assert.equal(applyUnderTieredMiningDropPenalty(5, false, 0.1), 2); // 1.25, roll 0.1 < 0.25 -> 2
+  assert.equal(applyUnderTieredMiningDropPenalty(5, false, 0.5), 1); // 1.25, roll 0.5 >= 0.25 -> 1
+  assert.equal(applyUnderTieredMiningDropPenalty(1, false, 0.2), 1); // 0.25, roll 0.2 < 0.25 -> 1
+  assert.equal(applyUnderTieredMiningDropPenalty(1, false, 0.8), 0); // 0.25, roll 0.8 >= 0.25 -> 0
+  assert.equal(applyUnderTieredMiningDropPenalty(0, false, 0.0), 0);
+});
+
+test('neighbors request min_quality, material, and alloy items and match both gear and smelted alloys', () => {
+  const seenKinds = new Set<string>();
+  for (let i = 0; i < 60; i++) {
+    const r = i / 60;
+    let call = 0;
+    const req = generateNeighborRequest(20, () => {
+      call += 1;
+      // Only third rng call chooses reqRoll (persona, fenceSpot, reqRoll)
+      return call === 3 ? r : 0.2;
+    }, `variety_${i}`);
+    seenKinds.add(req.requirement.kind);
+  }
+  assert.ok(seenKinds.has('exact_name'));
+  assert.ok(seenKinds.has('botched_any'));
+  assert.ok(seenKinds.has('weapon_type'));
+  assert.ok(seenKinds.has('min_quality'));
+  assert.ok(seenKinds.has('material'));
+  assert.ok(seenKinds.has('alloy'));
+
+  const fineIronSword = computeForgedItem('weapon', ['iron'], 30, [], 'sword');
+  const masterworkGoldAxe = computeForgedItem('weapon', ['gold'], 70, [], 'greataxe');
+
+  const qualReq = {
+    kind: 'min_quality' as const,
+    label: 'Superior+ Weapon (44+ pts)',
+    minQualityPoints: 44,
+    minQualityLabel: 'Superior',
+    category: 'weapon' as const,
+  };
+  assert.equal(doesItemMatchNeighborRequest(fineIronSword, qualReq), false);
+  assert.equal(doesItemMatchNeighborRequest(masterworkGoldAxe, qualReq), true);
+
+  const matReq = {
+    kind: 'material' as const,
+    label: 'Gold Weapon',
+    materialName: 'Gold',
+    category: 'weapon' as const,
+  };
+  assert.equal(doesItemMatchNeighborRequest(fineIronSword, matReq), false);
+  assert.equal(doesItemMatchNeighborRequest(masterworkGoldAxe, matReq), true);
+
+  const alloyReq = {
+    kind: 'alloy' as const,
+    label: 'Bronze Alloy (Ingot or Forged Gear)',
+    alloyName: 'Bronze Alloy',
+  };
+  const bronzeAlloy = {
+    id: 'a1',
+    name: 'Bronze Alloy',
+    components: ['copper', 'copper', 'tin'] as ['copper', 'copper', 'tin'],
+    rarity: 'common' as const,
+    forgeTier: 1,
+    forgePower: 18,
+    damageBonus: 2,
+    hpBonus: 4,
+    durabilityBonus: 10,
+    color: '#b45309',
+    highlight: '#f59e0b',
+  };
+  const brassAlloy = { ...bronzeAlloy, id: 'a2', name: 'Brass Alloy' };
+  assert.equal(doesAlloyMatchNeighborRequest(bronzeAlloy, alloyReq), true);
+  assert.equal(doesAlloyMatchNeighborRequest(brassAlloy, alloyReq), false);
+  const bronzeBlade = { ...fineIronSword, materialName: 'Bronze', name: 'Bronze Sword' };
+  assert.equal(doesItemMatchNeighborRequest(bronzeBlade, alloyReq), true);
+  assert.equal(doesItemMatchNeighborRequest(fineIronSword, alloyReq), false);
+});
+

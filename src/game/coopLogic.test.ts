@@ -10,6 +10,8 @@ import {
   MAX_COOP_PLAYERS,
   applyTradeDelta,
   canEnterSpaceInCoop,
+  canTeamEnterDepth,
+  canTeamEnterSpace,
   castCoopVote,
   coopRoomCodeToPeerId,
   countAgreedVotes,
@@ -301,5 +303,52 @@ test('redeem codes are strictly locked to exact name Desmuth and nobody else can
   // Existing Desmuth owner can keep their name
   assert.equal(isNameChangeAllowed('Desmuth', 'Desmuth').ok, true);
 });
+
+test('team cannot enter Space unless every member unlocked the Space Portal, and cannot enter a depth any member has not unlocked', () => {
+  const makeMember = (id: string, name: string, maxDepthReached: number, spacePortalUnlocked: boolean) => ({
+    id,
+    name,
+    zone: 'surface' as const,
+    depth: 1,
+    hp: 100,
+    maxHp: 100,
+    isHost: id === 'host',
+    isForging: false,
+    armorColor: '#888',
+    armorAccent: '#fff',
+    weaponColor: '#888',
+    weaponAccent: '#fff',
+    weaponName: 'Sword',
+    isCosmic: false,
+    isCelestial: false,
+    maxDepthReached,
+    spacePortalUnlocked,
+  });
+
+  const bothReady = [
+    makeMember('host', 'Host', 30, true),
+    makeMember('g1', 'Alice', 30, true),
+  ];
+  assert.equal(canTeamEnterSpace(bothReady).ok, true);
+  assert.equal(canTeamEnterDepth(bothReady, 20).ok, true);
+
+  const oneMissingSpace = [
+    makeMember('host', 'Host', 30, true),
+    makeMember('g1', 'Bob', 30, false),
+  ];
+  const spaceBlocked = canTeamEnterSpace(oneMissingSpace);
+  assert.equal(spaceBlocked.ok, false);
+  assert.ok(spaceBlocked.reason?.includes('Bob'));
+
+  const oneBehindDepth = [
+    makeMember('host', 'Host', 25, false),
+    makeMember('g1', 'Cara', 6, false),
+  ];
+  assert.equal(canTeamEnterDepth(oneBehindDepth, 6).ok, true);
+  const depthBlocked = canTeamEnterDepth(oneBehindDepth, 11);
+  assert.equal(depthBlocked.ok, false);
+  assert.ok(depthBlocked.reason?.includes('Cara'));
+});
+
 
 

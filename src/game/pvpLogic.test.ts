@@ -204,8 +204,8 @@ test('all five elemental gem effects apply in PvP including evolved hazards and 
   assert.ok(ruby.hazards.some((h) => h.kind === 'lava'));
 
   const sapphire = testGem('sapphire', true);
-  assert.ok(sapphire.guest.chillTimer > 0);
-  assert.ok(sapphire.guest.freezeTimer > 0);
+  assert.ok(sapphire.guest.chillTimer > 0, 'Sapphire should still apply normal slowing chill in 1v1');
+  assert.equal(sapphire.guest.freezeTimer, 0, 'Sapphire must not freeze players in 1v1');
   assert.ok(sapphire.hazards.some((h) => h.kind === 'ice_pillar'));
 
   const emerald = testGem('emerald', true);
@@ -228,6 +228,9 @@ test('all five elemental gem effects apply in PvP including evolved hazards and 
   onyx.host.y = 300;
   onyx.guest.x = 390;
   onyx.guest.y = 300;
+  const startGuestX = onyx.guest.x;
+  const startGuestY = onyx.guest.y;
+  const startGuestHp = onyx.guest.hp;
   onyx.daggers.push({
     id: 99,
     owner: 'guest',
@@ -246,7 +249,10 @@ test('all five elemental gem effects apply in PvP including evolved hazards and 
     hitBack: false,
   });
   triggerPvpAbility(onyx, 'host', IDLE_INPUT, onyxL, targetL);
-  assert.ok(onyx.guest.gravityLockTimer > 0);
+  assert.equal(onyx.guest.x, startGuestX, 'Onyx must not pull player X in 1v1');
+  assert.equal(onyx.guest.y, startGuestY, 'Onyx must not pull player Y in 1v1');
+  assert.equal(onyx.guest.gravityLockTimer, 0, 'Onyx must not gravity-lock players in 1v1');
+  assert.ok(onyx.guest.hp < startGuestHp, 'Onyx pull should still deal damage in 1v1');
   assert.equal(onyx.daggers[0].owner, 'host', 'Onyx pulse should reflect enemy dagger');
   assert.ok(onyx.hazards.some((h) => h.kind === 'onyx_implosion'));
 
@@ -254,7 +260,9 @@ test('all five elemental gem effects apply in PvP including evolved hazards and 
   for (let i = 0; i < 20; i++) {
     stepPvpSimulation(onyx, IDLE_INPUT, IDLE_INPUT, onyxL, targetL, 0.03);
   }
-  assert.ok(onyx.guest.hp < hpBeforeImplode, 'Zeta Onyx implosion should deal burst damage');
+  assert.equal(onyx.guest.x, startGuestX, 'Onyx implosion must not push player X in 1v1');
+  assert.equal(onyx.guest.y, startGuestY, 'Onyx implosion must not push player Y in 1v1');
+  assert.ok(onyx.guest.hp < hpBeforeImplode, 'Zeta Onyx implosion should still deal burst damage in 1v1');
 });
 
 test('Best-of-3 transitions through round_end, match_end, and synchronized rematch reset', () => {

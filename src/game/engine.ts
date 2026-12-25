@@ -56,14 +56,15 @@ import {
   SPACE_ENEMY_POOL,
   addAmethystOrbs,
   computeEquippedPowerLevel,
+  canOpenSpacePortal,
   generateSpaceChunk,
   getAmethystMaxOrbs,
   getAmethystOrbWorldPos,
   getSpaceChunkKey,
   getSpaceDifficultyMult,
-  hasAnyCosmicGearEquipped,
   hitAmethystOrb,
   isCosmicOrCelestial,
+  isDuckBossDefeated,
   makeCelestialGear,
   rollCelestialOrbitDrop,
   rollSpaceGemLevel,
@@ -98,6 +99,7 @@ import {
   applyCaveTreasureDefeat,
   applyEnemyDamageReduction,
   applyPlayerArmorReduction,
+  applyUnderTieredMiningDropPenalty,
   bankSatchelToStash,
   canDescendCaveFloor,
   computeGravityClusterPoint,
@@ -107,6 +109,7 @@ import {
   countLivingEnemies,
   deductCrucibleIngredients,
   deleteSaveSlot,
+  doesAlloyMatchNeighborRequest,
   doesItemMatchNeighborRequest,
   equipWeaponPreservingGem,
   evolveGem,
@@ -1309,6 +1312,8 @@ export class GameEngine {
       weaponAccent: this.weapon.accentColor,
       isCosmic: Boolean(this.weapon.isCosmic || this.armor.isCosmic),
       isCelestial: Boolean(this.weapon.isCelestial || this.armor.isCelestial),
+      maxDepthReached: Math.max(1, this.stats.maxDepthReached),
+      spacePortalUnlocked: canOpenSpacePortal(this.weapon, this.defeatedBossDepths),
     };
   }
 
@@ -1338,6 +1343,8 @@ export class GameEngine {
       pickaxeAccent: this.pickaxe.accentColor,
       isCosmic: Boolean(this.weapon.isCosmic || this.armor.isCosmic),
       isCelestial: Boolean(this.weapon.isCelestial || this.armor.isCelestial),
+      maxDepthReached: Math.max(1, this.stats.maxDepthReached),
+      spacePortalUnlocked: canOpenSpacePortal(this.weapon, this.defeatedBossDepths),
     };
   }
 
@@ -1553,49 +1560,64 @@ export class GameEngine {
   }
 
   public fulfillNeighborRequest(
-    source: 'backpack' | 'weapon' | 'pickaxe' | 'armor',
-    backpackIndex?: number,
+    source: 'backpack' | 'weapon' | 'pickaxe' | 'armor' | 'alloy',
+    index?: number,
   ): { ok: boolean; message: string } {
     if (!this.activeNeighbor) {
       return { ok: false, message: 'No neighbor is waiting at the fence.' };
     }
     const req = this.activeNeighbor;
-    let targetItem: ForgedGearItem | null = null;
-    if (source === 'backpack') {
-      if (backpackIndex === undefined || backpackIndex < 0 || backpackIndex >= this.backpackGear.length) {
-        return { ok: false, message: 'Item not found in backpack.' };
+    let givenItemName = '';
+
+    if (source === 'alloy') {
+      if (index === undefined || index < 0 || index >= this.alloys.length) {
+        return { ok: false, message: 'Alloy not found in inventory.' };
       }
-      targetItem = this.backpackGear[backpackIndex];
-    } else if (source === 'weapon') {
-      targetItem = this.weapon;
-    } else if (source === 'pickaxe') {
-      targetItem = this.pickaxe;
+      const targetAlloy = this.alloys[index];
+      if (!doesAlloyMatchNeighborRequest(targetAlloy, req.requirement)) {
+        return { ok: false, message: `That alloy doesn't match "${req.requirement.label}".` };
+      }
+      givenItemName = targetAlloy.name;
+      this.alloys = this.alloys.filter((_, i) => i !== index);
     } else {
-      targetItem = this.armor;
-    }
+      let targetItem: ForgedGearItem | null = null;
+      if (source === 'backpack') {
+        if (index === undefined || index < 0 || index >= this.backpackGear.length) {
+          return { ok: false, message: 'Item not found in backpack.' };
+        }
+        targetItem = this.backpackGear[index];
+      } else if (source === 'weapon') {
+        targetItem = this.weapon;
+      } else if (source === 'pickaxe') {
+        targetItem = this.pickaxe;
+      } else {
+        targetItem = this.armor;
+      }
 
-    if (!doesItemMatchNeighborRequest(targetItem, req.requirement)) {
-      return { ok: false, message: `That item doesn't match "${req.requirement.label}".` };
-    }
+      if (!doesItemMatchNeighborRequest(targetItem, req.requirement)) {
+        return { ok: false, message: `That item doesn't match "${req.requirement.label}".` };
+      }
+      givenItemName = targetItem.name;
 
-    // Remove item (and return any infused gem to the chest if trading equipped weapon)
-    if (source === 'backpack' && backpackIndex !== undefined) {
-      this.backpackGear = this.backpackGear.filter((_, i) => i !== backpackIndex);
-    } else if (source === 'weapon') {
-      const swap = equipWeaponPreservingGem(
-        this.weapon,
-        { ...STARTER_WEAPON },
-        this.gems,
-        `gem_nbr_${this.nextEntityId++}`,
-      );
-      this.weapon = this.normalizeGearItem(swap.nextWeapon);
-      this.gems = swap.nextGems;
-    } else if (source === 'pickaxe') {
-      this.pickaxe = { ...STARTER_PICKAXE };
-    } else if (source === 'armor') {
-      this.armor = { ...STARTER_ARMOR };
-      this.maxHp = this.armor.maxHp || 85;
-      this.hp = Math.min(this.hp, this.maxHp);
+      // Remove item (and return any infused gem to the chest if trading equipped weapon)
+      if (source === 'backpack' && index !== undefined) {
+        this.backpackGear = this.backpackGear.filter((_, i) => i !== index);
+      } else if (source === 'weapon') {
+        const swap = equipWeaponPreservingGem(
+          this.weapon,
+          { ...STARTER_WEAPON },
+          this.gems,
+          `gem_nbr_${this.nextEntityId++}`,
+        );
+        this.weapon = this.normalizeGearItem(swap.nextWeapon);
+        this.gems = swap.nextGems;
+      } else if (source === 'pickaxe') {
+        this.pickaxe = { ...STARTER_PICKAXE };
+      } else if (source === 'armor') {
+        this.armor = { ...STARTER_ARMOR };
+        this.maxHp = this.armor.maxHp || 85;
+        this.hp = Math.min(this.hp, this.maxHp);
+      }
     }
 
     // Grant reward!
@@ -1622,7 +1644,7 @@ export class GameEngine {
     sound.playCosmicChime();
     this.spawnBurst(spot.x, spot.y + 8, 22, '#fde047', '#4ade80');
     const rewardLabel = formatNeighborReward(reward);
-    const message = `${req.neighborName} traded ${rewardLabel} for your ${targetItem.name}!`;
+    const message = `${req.neighborName} traded ${rewardLabel} for your ${givenItemName}!`;
     this.activeNeighbor = null;
     this.neighborModalOpen = false;
     this.neighborSpawnTimer = 8;
@@ -2598,6 +2620,11 @@ export class GameEngine {
       this.showToast(coopCheck.reason ?? 'Cannot enter Space right now.');
       return;
     }
+    if (!spawnAt && !canOpenSpacePortal(this.weapon, this.defeatedBossDepths)) {
+      sound.playMineHit(false);
+      this.showToast('Space Portal requires a Cosmic/Celestial weapon AND defeating the Depth 30 Duck Boss!');
+      return;
+    }
     // Every fresh trip into Space from the surface regenerates a brand-new world (or uses shared co-op seed)!
     if (!spawnAt) {
       this.spaceWorldSeed =
@@ -3308,7 +3335,7 @@ export class GameEngine {
         };
       }
 
-      if (hasAnyCosmicGearEquipped(this.weapon, this.pickaxe, this.armor)) {
+      if (canOpenSpacePortal(this.weapon, this.defeatedBossDepths)) {
         const distPortal = Math.hypot(
           this.px - CHIMNEY_WORLD_POS.x,
           this.py - CHIMNEY_WORLD_POS.y,
@@ -3527,9 +3554,6 @@ export class GameEngine {
               this.entryDepth,
               (Date.now() & 0xffffff) + this.entryDepth * 313,
             );
-            this.showToast(
-              `Vote started: Waiting for teammates to enter Cave (Depth ${this.entryDepth})...`,
-            );
           }
           return;
         }
@@ -3537,7 +3561,7 @@ export class GameEngine {
         return;
       }
 
-      if (hasAnyCosmicGearEquipped(this.weapon, this.pickaxe, this.armor)) {
+      if (canOpenSpacePortal(this.weapon, this.defeatedBossDepths)) {
         const distPortal = Math.hypot(
           this.px - CHIMNEY_WORLD_POS.x,
           this.py - CHIMNEY_WORLD_POS.y,
@@ -3551,7 +3575,6 @@ export class GameEngine {
                 1,
                 Math.floor(Math.random() * 2_000_000_000) + 1,
               );
-              this.showToast('Vote started: Waiting for teammates to enter Space...');
             }
             return;
           }
@@ -3888,9 +3911,6 @@ export class GameEngine {
               'enter_cave',
               this.entryDepth,
               (Date.now() & 0xffffff) + this.entryDepth * 313,
-            );
-            this.showToast(
-              `Vote started: Waiting for teammates to enter Cave (Depth ${this.entryDepth})...`,
             );
           }
           return;
@@ -4893,19 +4913,28 @@ export class GameEngine {
     const coopOreEntries: Array<{ oreId: OreId; amount: number }> = [];
     const coopGems: SocketGem[] = [];
 
+    const effectivePick = this.pickaxe.unlockTier >= ore.tierRequired;
+    if (!effectivePick) {
+      this.spawnFloatingText(ore.x, ore.y - 22, 'Weak pick! ¼ drops', '#fca5a5');
+    }
+
     for (const entry of ore.drops) {
       const oreDef = ORES[entry.oreId];
-      const rawAmount = rollPickaxeOreDropAmount(
+      const baseAmount = rollPickaxeOreDropAmount(
         entry.amount,
         this.pickaxe,
         Math.random,
         this.fortuneTimer > 0,
       );
+      const rawAmount = effectivePick
+        ? baseAmount
+        : applyUnderTieredMiningDropPenalty(baseAmount, false, Math.random());
       const oreMult = this.getRaceBonuses().oreDropMult;
       const finalAmount =
         oreMult > 1
           ? Math.floor(rawAmount * oreMult) + (Math.random() < (rawAmount * oreMult) % 1 ? 1 : 0)
           : rawAmount;
+      if (finalAmount <= 0) continue;
       this.spawnBurst(ore.x, ore.y, 6, oreDef.color, oreDef.highlight);
       if (this.coopTeamSize > 1 && this.coopCallbacks?.onDistributeLoot) {
         coopOreEntries.push({ oreId: entry.oreId, amount: finalAmount });
@@ -5165,70 +5194,73 @@ export class GameEngine {
       this.pendingAmethystOrbSpawns = remaining;
     }
 
-    // Orbit ring spin & cooldown ticks
-    const spinSpeed = 2.6;
-    for (let i = 0; i < this.amethystOrbs.length; i++) {
-      const orb = this.amethystOrbs[i];
-      orb.angle += spinSpeed * dt;
-      orb.maxHits = AMETHYST_ORB_MAX_HITS;
-      if (orb.hitFlash > 0) orb.hitFlash = Math.max(0, orb.hitFlash - dt);
-      for (const key of Object.keys(orb.cooldowns)) {
-        const nid = Number(key);
-        orb.cooldowns[nid] -= dt;
-        if (orb.cooldowns[nid] <= 0) delete orb.cooldowns[nid];
-      }
-    }
-
-    // Snapshot orbs before checking hits so kills/explosions never skip elements mid-loop
-    const orbSnapshot = [...this.amethystOrbs];
-    const killedByOrbs: Enemy[] = [];
-    const hitEnemyIds = new Set<number>();
-
-    for (const orb of orbSnapshot) {
-      if (!this.amethystOrbs.some((o) => o.id === orb.id)) continue;
-      const pos = getAmethystOrbWorldPos(this.px, this.py, orb, AMETHYST_RING_RADIUS);
-      const orbHitRadius = orb.isStar ? 16 : 14;
-      for (const enemy of this.enemies) {
-        if (enemy.state === 'ko' || enemy.hp <= 0 || hitEnemyIds.has(enemy.id)) continue;
-        if ((orb.cooldowns[enemy.id] ?? 0) > 0) continue;
-        if (Math.hypot(enemy.x - pos.x, enemy.y - pos.y) <= enemy.radius + orbHitRadius) {
-          orb.cooldowns[enemy.id] = 0.25;
-          const res = hitAmethystOrb(
-            this.amethystOrbs,
-            orb.id,
-            pos.x,
-            pos.y,
-            this.weapon.damage || 16,
-            gemLevel,
-            () => this.nextEntityId++,
-          );
-          this.amethystOrbs = res.survivingOrbs;
-          enemy.hp -= res.contactDamage;
-          enemy.hitFlashTimer = 0.06;
-          this.spawnFloatingText(enemy.x, enemy.y - 16, `${res.contactDamage}`, orb.isStar ? '#fde047' : '#d8b4fe');
-          this.spawnBurst(pos.x, pos.y, res.exploded ? 18 : 6, orb.isStar ? '#fef08a' : '#c084fc', '#ffffff');
-          if (enemy.hp <= 0) {
-            hitEnemyIds.add(enemy.id);
-            killedByOrbs.push(enemy);
-          }
-          if (res.exploded) {
-            sound.playEnemyHit(true);
-            this.amethystShrapnels.push(...res.shrapnel);
-            break;
-          }
-          sound.playEnemyHit(false);
+    // While swapped to the pickaxe, hide & pause orbiting meteors/stars (they return when swapping back to the weapon!)
+    if (this.activeTool === 'weapon') {
+      // Orbit ring spin & cooldown ticks
+      const spinSpeed = 2.6;
+      for (let i = 0; i < this.amethystOrbs.length; i++) {
+        const orb = this.amethystOrbs[i];
+        orb.angle += spinSpeed * dt;
+        orb.maxHits = AMETHYST_ORB_MAX_HITS;
+        if (orb.hitFlash > 0) orb.hitFlash = Math.max(0, orb.hitFlash - dt);
+        for (const key of Object.keys(orb.cooldowns)) {
+          const nid = Number(key);
+          orb.cooldowns[nid] -= dt;
+          if (orb.cooldowns[nid] <= 0) delete orb.cooldowns[nid];
         }
       }
-    }
 
-    for (const enemy of killedByOrbs) {
-      if (enemy.state === 'ko') continue;
-      enemy.state = 'ko';
-      enemy.koTimer = 0.3;
-      enemy.hasToken = false;
-      this.stats.monstersDefeated += 1;
-      this.dropMonsterLoot(enemy);
-      this.hudDirty = true;
+      // Snapshot orbs before checking hits so kills/explosions never skip elements mid-loop
+      const orbSnapshot = [...this.amethystOrbs];
+      const killedByOrbs: Enemy[] = [];
+      const hitEnemyIds = new Set<number>();
+
+      for (const orb of orbSnapshot) {
+        if (!this.amethystOrbs.some((o) => o.id === orb.id)) continue;
+        const pos = getAmethystOrbWorldPos(this.px, this.py, orb, AMETHYST_RING_RADIUS);
+        const orbHitRadius = orb.isStar ? 16 : 14;
+        for (const enemy of this.enemies) {
+          if (enemy.state === 'ko' || enemy.hp <= 0 || hitEnemyIds.has(enemy.id)) continue;
+          if ((orb.cooldowns[enemy.id] ?? 0) > 0) continue;
+          if (Math.hypot(enemy.x - pos.x, enemy.y - pos.y) <= enemy.radius + orbHitRadius) {
+            orb.cooldowns[enemy.id] = 0.25;
+            const res = hitAmethystOrb(
+              this.amethystOrbs,
+              orb.id,
+              pos.x,
+              pos.y,
+              this.weapon.damage || 16,
+              gemLevel,
+              () => this.nextEntityId++,
+            );
+            this.amethystOrbs = res.survivingOrbs;
+            enemy.hp -= res.contactDamage;
+            enemy.hitFlashTimer = 0.06;
+            this.spawnFloatingText(enemy.x, enemy.y - 16, `${res.contactDamage}`, orb.isStar ? '#fde047' : '#d8b4fe');
+            this.spawnBurst(pos.x, pos.y, res.exploded ? 18 : 6, orb.isStar ? '#fef08a' : '#c084fc', '#ffffff');
+            if (enemy.hp <= 0) {
+              hitEnemyIds.add(enemy.id);
+              killedByOrbs.push(enemy);
+            }
+            if (res.exploded) {
+              sound.playEnemyHit(true);
+              this.amethystShrapnels.push(...res.shrapnel);
+              break;
+            }
+            sound.playEnemyHit(false);
+          }
+        }
+      }
+
+      for (const enemy of killedByOrbs) {
+        if (enemy.state === 'ko') continue;
+        enemy.state = 'ko';
+        enemy.koTimer = 0.3;
+        enemy.hasToken = false;
+        this.stats.monstersDefeated += 1;
+        this.dropMonsterLoot(enemy);
+        this.hudDirty = true;
+      }
     }
 
     // Update exploded shrapnel (Beta Amethyst star shrapnels glow & home onto enemies!)
@@ -5870,7 +5902,11 @@ export class GameEngine {
 
       if (!pr.fromPlayer) {
         // Amethyst / Beta Amethyst orbiting meteors & stars can block enemy projectiles (counts as 1 hit)
-        if (this.weapon.infusedGem?.type === 'amethyst' && this.amethystOrbs.length > 0) {
+        if (
+          this.activeTool === 'weapon' &&
+          this.weapon.infusedGem?.type === 'amethyst' &&
+          this.amethystOrbs.length > 0
+        ) {
           let blocked = false;
           for (const orb of [...this.amethystOrbs]) {
             const pos = getAmethystOrbWorldPos(this.px, this.py, orb, AMETHYST_RING_RADIUS);
@@ -6196,7 +6232,7 @@ export class GameEngine {
     this.trauma = Math.min(1, this.trauma + amount);
   }
 
-  private showToast(text: string): void {
+  public showToast(text: string): void {
     this.toastText = text;
     this.toastTimer = 2.6;
     this.hudDirty = true;
@@ -6578,8 +6614,8 @@ export class GameEngine {
     }
     ctx.drawImage(this.mapCacheCanvas, 0, 0);
 
-    // Swirling Chimney Space Portal when wearing any Cosmic or Celestial gear!
-    if (hasAnyCosmicGearEquipped(this.weapon, this.pickaxe, this.armor)) {
+    // Swirling Chimney Space Portal when holding a Cosmic/Celestial weapon AND after defeating the Depth 30 Duck Boss!
+    if (canOpenSpacePortal(this.weapon, this.defeatedBossDepths)) {
       const px = CHIMNEY_WORLD_POS.x;
       const py = CHIMNEY_WORLD_POS.y;
       const pulse = 1 + Math.sin(this.elapsed * 5.2) * 0.1;
@@ -7762,8 +7798,12 @@ export class GameEngine {
     // Render held tool + swing arc
     this.renderPlayerTool(ctx);
 
-    // Amethyst / Beta Amethyst orbiting ring of scraps, meteors, or glowing stars
-    if (this.weapon.infusedGem?.type === 'amethyst' && this.amethystOrbs.length > 0) {
+    // Amethyst / Beta Amethyst orbiting ring of scraps, meteors, or glowing stars (hidden while using pickaxe)
+    if (
+      this.activeTool === 'weapon' &&
+      this.weapon.infusedGem?.type === 'amethyst' &&
+      this.amethystOrbs.length > 0
+    ) {
       ctx.save();
       ctx.strokeStyle = this.weapon.infusedGem.evolved
         ? 'rgba(253,224,71,0.38)'
@@ -8449,7 +8489,8 @@ export class GameEngine {
       cheatCodesUsed: [...this.cheatCodesUsed],
       spaceUnlocked: this.spaceUnlocked,
       lastDeathWasSpace: this.lastDeathWasSpace,
-      hasCosmicEquipped: hasAnyCosmicGearEquipped(this.weapon, this.pickaxe, this.armor),
+      hasCosmicEquipped: canOpenSpacePortal(this.weapon, this.defeatedBossDepths),
+      duckBossDefeated: isDuckBossDefeated(this.defeatedBossDepths),
       oxygen: Math.max(0, this.oxygen),
       maxOxygen: Math.max(0, this.maxOxygen),
       spaceshipWave: this.spaceshipWave,

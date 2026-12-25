@@ -388,11 +388,22 @@ export interface NeighborRequest {
   dialogue: string;
   fenceSpotIndex: number;
   requirement: {
-    kind: 'exact_name' | 'botched_any' | 'weapon_type' | 'category';
+    kind:
+      | 'exact_name'
+      | 'botched_any'
+      | 'weapon_type'
+      | 'category'
+      | 'min_quality'
+      | 'material'
+      | 'alloy';
     label: string;
     exactName?: string;
     weaponType?: WeaponType;
     category?: GearCategory;
+    minQualityPoints?: number;
+    minQualityLabel?: string;
+    materialName?: string;
+    alloyName?: string;
   };
   reward: NeighborReward;
 }
@@ -466,6 +477,7 @@ export interface HudSnapshot {
   lastDeathLostOres: number;
   entryDepth?: number;
   defeatedBossDepths?: number[];
+  duckBossDefeated?: boolean;
   orbitCount?: number;
   cosmicDropCount?: number;
   rollCooldown?: number;

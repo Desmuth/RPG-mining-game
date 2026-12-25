@@ -235,6 +235,21 @@ export function isCosmicOrCelestial(item: ForgedGearItem | null | undefined): bo
   return Boolean(item.isCosmic || item.isCelestial);
 }
 
+export const DUCK_BOSS_DEPTH = 30;
+
+export function isDuckBossDefeated(
+  defeatedBossDepths: readonly number[] | undefined,
+): boolean {
+  return Boolean(defeatedBossDepths && defeatedBossDepths.includes(DUCK_BOSS_DEPTH));
+}
+
+export function canOpenSpacePortal(
+  weapon: ForgedGearItem | null | undefined,
+  defeatedBossDepths: readonly number[] | undefined,
+): boolean {
+  return isCosmicOrCelestial(weapon) && isDuckBossDefeated(defeatedBossDepths);
+}
+
 export function hasAnyCosmicGearEquipped(
   weapon: ForgedGearItem | null | undefined,
   pickaxe: ForgedGearItem | null | undefined,

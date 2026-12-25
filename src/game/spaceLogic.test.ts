@@ -7,9 +7,11 @@ import {
   AMETHYST_SHRAPNEL_COUNT,
   BETA_AMETHYST_SHRAPNEL_COUNT,
   CELESTIAL_STAT_MULT,
+  DUCK_BOSS_DEPTH,
   SPACE_MAX_GEM_DROP_LEVEL,
   SPACE_SUFFOCATION_SECONDS,
   addAmethystOrbs,
+  canOpenSpacePortal,
   computeEquippedPowerLevel,
   computeSpaceArmorOxygen,
   generateSpaceChunk,
@@ -17,6 +19,7 @@ import {
   getSpaceDifficultyMult,
   hasAnyCosmicGearEquipped,
   hitAmethystOrb,
+  isDuckBossDefeated,
   makeCelestialGear,
   rollAsteroidLoot,
   rollCelestialOrbitDrop,
@@ -241,3 +244,30 @@ test('Space spawns 4 distinct boss types across chunks', async () => {
   }
   assert.equal(seen.size, 4, `expected all 4 space bosses to spawn, got: ${Array.from(seen).join(', ')}`);
 });
+
+test('Space Portal requires BOTH a Cosmic/Celestial weapon AND defeating the Depth 30 Duck Boss', () => {
+  const normalW = computeForgedItem('weapon', ['iron'], 20);
+  const cosmicW = makeCosmicGear(normalW);
+  const celestialW = makeCelestialGear(normalW);
+  const cosmicPick = makeCosmicGear(computeForgedItem('pickaxe', ['iron'], 20));
+  const cosmicArmor = makeCosmicGear(computeForgedItem('armor', ['iron'], 20));
+
+  assert.equal(DUCK_BOSS_DEPTH, 30);
+  assert.equal(isDuckBossDefeated([10, 20]), false);
+  assert.equal(isDuckBossDefeated([10, 20, 30]), true);
+
+  // Neither requirement met
+  assert.equal(canOpenSpacePortal(normalW, []), false);
+  // Only Duck Boss beaten (no cosmic weapon)
+  assert.equal(canOpenSpacePortal(normalW, [30]), false);
+  // Only Cosmic weapon (Duck Boss not beaten)
+  assert.equal(canOpenSpacePortal(cosmicW, [10, 20]), false);
+  assert.equal(canOpenSpacePortal(celestialW, [10, 20]), false);
+  // Cosmic pickaxe/armor alone does NOT open portal even after Duck Boss
+  assert.equal(hasAnyCosmicGearEquipped(normalW, cosmicPick, cosmicArmor), true);
+  assert.equal(canOpenSpacePortal(normalW, [30]), false);
+  // Both requirements met!
+  assert.equal(canOpenSpacePortal(cosmicW, [30]), true);
+  assert.equal(canOpenSpacePortal(celestialW, [5, 10, 30]), true);
+});
+

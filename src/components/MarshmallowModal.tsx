@@ -8,12 +8,24 @@ import {
   getMarshmallowHeatRate,
 } from '../game/houseLogic';
 
+export interface MarshmallowPeerState {
+  peerId: string;
+  peerName: string;
+  distance: number;
+  roast: number;
+  finished: boolean;
+}
+
 interface MarshmallowModalProps {
+  roastingPeers?: MarshmallowPeerState[];
+  onRoastStateChange?: (state: { distance: number; roast: number; finished: boolean } | null) => void;
   onComplete: (tierLabel: string, perfect: boolean) => void;
   onClose: () => void;
 }
 
 export const MarshmallowModal: React.FC<MarshmallowModalProps> = ({
+  roastingPeers = [],
+  onRoastStateChange,
   onComplete,
   onClose,
 }) => {
@@ -31,18 +43,43 @@ export const MarshmallowModal: React.FC<MarshmallowModalProps> = ({
   const completedReportedRef = useRef(false);
   const pitRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
+  const onRoastStateChangeRef = useRef(onRoastStateChange);
+  const lastEmitRef = useRef(0);
   const [tick, setTick] = useState(0);
+
+  onRoastStateChangeRef.current = onRoastStateChange;
+
+  const emitRoastState = useCallback((force = false) => {
+    const fn = onRoastStateChangeRef.current;
+    if (!fn) return;
+    const now = performance.now();
+    if (!force && now - lastEmitRef.current < 100) return;
+    lastEmitRef.current = now;
+    fn({
+      distance: distanceRef.current,
+      roast: roastRef.current,
+      finished: finishedRef.current,
+    });
+  }, []);
+
+  useEffect(() => {
+    emitRoastState(true);
+    return () => {
+      onRoastStateChangeRef.current?.(null);
+    };
+  }, [emitRoastState]);
 
   const finishRoast = useCallback(() => {
     if (finishedRef.current) return;
     finishedRef.current = true;
     setFinished(true);
+    emitRoastState(true);
     if (!completedReportedRef.current) {
       completedReportedRef.current = true;
       const tier = getMarshmallowDoneness(roastRef.current);
       onComplete(tier.label, Boolean(tier.perfect));
     }
-  }, [onComplete]);
+  }, [emitRoastState, onComplete]);
 
   const restartRoast = useCallback(() => {
     distanceRef.current = 0.52;
@@ -54,7 +91,8 @@ export const MarshmallowModal: React.FC<MarshmallowModalProps> = ({
     setRoast(0);
     setTimeLeft(MARSHMALLOW_ROAST_DURATION);
     setFinished(false);
-  }, []);
+    emitRoastState(true);
+  }, [emitRoastState]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -110,6 +148,7 @@ export const MarshmallowModal: React.FC<MarshmallowModalProps> = ({
         setDistance(d);
         setRoast(roastRef.current);
         setTimeLeft(timeLeftRef.current);
+        emitRoastState(false);
 
         if (timeLeftRef.current <= 0) {
           finishRoast();
@@ -119,7 +158,7 @@ export const MarshmallowModal: React.FC<MarshmallowModalProps> = ({
     };
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [finishRoast]);
+  }, [emitRoastState, finishRoast]);
 
   const updateDistanceFromClientX = (clientX: number) => {
     if (finishedRef.current || !pitRef.current) return;
@@ -250,6 +289,37 @@ export const MarshmallowModal: React.FC<MarshmallowModalProps> = ({
               <span className="text-[#fde047]">Sweet Spot</span>
               <span className="text-[#93c5fd]">Cool / Slow</span>
             </div>
+
+            {/* Remote co-op friends roasting alongside you */}
+            {roastingPeers.map((peer, idx) => {
+              const pStickX = 20 + Math.max(0, Math.min(1, peer.distance)) * 66;
+              const pColor = getMarshmallowColor(peer.roast);
+              const pTier = getMarshmallowDoneness(peer.roast);
+              const topPct = 30 + (idx % 3) * 18;
+              return (
+                <div
+                  key={peer.peerId}
+                  data-testid={`peer-roast-${peer.peerId}`}
+                  className="absolute -translate-y-1/2 pointer-events-none opacity-85"
+                  style={{ left: `${pStickX}%`, top: `${topPct}%` }}
+                >
+                  <div className="absolute -top-5 left-0 -translate-x-1/2 whitespace-nowrap px-1.5 py-0.5 text-[8px] font-pixel bg-black/70 border border-sky-400/50 text-sky-200">
+                    {peer.peerName}
+                  </div>
+                  <div
+                    className="relative w-7 h-8 rounded border border-[#292524] -translate-x-1/2"
+                    style={{
+                      backgroundColor: pColor,
+                      boxShadow: pTier.perfect ? '0 0 10px rgba(251, 191, 36, 0.7)' : 'none',
+                    }}
+                  />
+                  <div
+                    className="absolute top-1/2 left-2 h-1.5 w-52 bg-[#5c2d0c] border-y border-[#361703] origin-left"
+                    style={{ transform: 'translateY(-3px) rotate(10deg)' }}
+                  />
+                </div>
+              );
+            })}
 
             {/* Player-controlled roasting stick + live marshmallow */}
             <div

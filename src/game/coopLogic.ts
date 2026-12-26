@@ -542,3 +542,22 @@ export interface CoopForgeEvent {
   label: string;
   color: string;
 }
+
+export interface CoopSwingRiderState {
+  instanceId: string;
+  peerId: string;
+  peerName: string;
+  angle: number;
+  omega: number;
+  fullLoops: number;
+}
+
+export interface CoopRoastingPeer {
+  peerId: string;
+  peerName: string;
+  instanceId: string | null;
+  distance: number;
+  roast: number;
+  finished: boolean;
+}
+

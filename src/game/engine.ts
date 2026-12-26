@@ -22,6 +22,7 @@ import {
 import {
   COTTAGE_DOOR_POS,
   COTTAGE_RETURN_POS,
+  DEFAULT_STATION_POSITIONS,
   HOUSE_BED_RECT,
   HOUSE_BLUEPRINT_RECT,
   HOUSE_CHAIR_LEFT,
@@ -33,11 +34,16 @@ import {
   HOUSE_WIDTH,
   buildFurniture as buildFurnitureRule,
   canPlaceFurnitureAt,
+  computeBossStatueBonuses,
   createSwingState,
   findNearestValidFurnitureTile,
+  getBossKindsFromDepths,
+  getEffectiveFurnitureSize,
   getFurnitureDef,
+  getPoolConnections,
   getPoolContainingPoint,
   getPoolWaterRect,
+  isFurnitureAllowedInZone,
   normalizeHouseState,
   placeFurniture as placeFurnitureRule,
   pumpSwing,
@@ -45,7 +51,11 @@ import {
   stepSwingPhysics,
   unlockBlueprint as unlockBlueprintRule,
   type FurnitureId,
+  type FurnitureRotation,
+  type FurnitureZone,
   type PlacedFurniture,
+  type StationKind,
+  type StationPositions,
   type SwingState,
 } from './houseLogic';
 import {
@@ -53,6 +63,7 @@ import {
   drawGardenFurniture,
   drawPoolRipplesClipped,
   renderHouseInterior,
+  type CampfireRoasterVisual,
   type PoolRipple,
 } from './houseRender';
 import {
@@ -195,6 +206,8 @@ import {
   type CoopLootShare,
   type CoopMemberSummary,
   type CoopPoseSnapshot,
+  type CoopRoastingPeer,
+  type CoopSwingRiderState,
   type CoopVoteKind,
   type TradeInventorySnapshot,
   type TradeOffer,
@@ -284,6 +297,11 @@ export interface LandedCosmicPickup {
 export interface CoopEngineCallbacks {
   onDistributeLoot?: (pool: CoopLootPool, sourceLabel: string) => void;
   onRequestVote?: (kind: CoopVoteKind, targetDepth: number, seed: number) => void;
+  onGardenChanged?: (placed: PlacedFurniture[], stations: StationPositions) => void;
+  onSwingRequest?: (instanceId: string) => void;
+  onSwingLeave?: (instanceId: string) => void;
+  onSwingState?: (rider: CoopSwingRiderState | null) => void;
+  onRoastState?: (state: CoopRoastingPeer | null) => void;
 }
 
 interface RemotePeerRenderState {
@@ -341,6 +359,7 @@ export interface SaveData {
   landedCosmicPickups?: LandedCosmicPickup[];
   upgrades?: ForgeUpgrades;
   defeatedBossDepths?: number[];
+  defeatedBossKinds?: string[];
   activeNeighbor?: NeighborRequest | null;
   cheatCodesUsed?: string[];
   spaceUnlocked?: boolean;
@@ -352,6 +371,7 @@ export interface SaveData {
   unlockedBlueprints?: FurnitureId[];
   ownedFurniture?: Partial<Record<FurnitureId, number>>;
   placedFurniture?: PlacedFurniture[];
+  stationPositions?: StationPositions;
   weapon: ForgedGearItem;
   pickaxe: ForgedGearItem;
   armor: ForgedGearItem;
@@ -366,11 +386,7 @@ const SETTINGS_KEY = 'hearth_hollow_settings_v1';
 const PARTICLE_POOL_SIZE = 240;
 const FLOAT_TEXT_POOL_SIZE = 32;
 
-// Surface landmarks in tile coordinates
-const ANVIL_TILE = { x: 10, y: 12 };
-const FURNACE_TILE = { x: 8, y: 11 };
-const HEARTH_TILE = { x: 6, y: 12 };
-const RACE_ALTAR_TILE = { x: 4, y: 11 };
+// Surface landmarks in tile coordinates (stations are moveable and saved in stationPositions!)
 const SIGNPOST_TILE = { x: 24, y: 10 };
 const CAVE_MOUTH_TILE = { x: 27, y: 12 };
 const NEIGHBOR_FENCE_SPOTS = [
@@ -446,15 +462,42 @@ export class GameEngine {
   // Cottage interior & garden blueprint furniture
   private blueprintModalOpen = false;
   private marshmallowModalOpen = false;
+  private pedestalModalInstanceId: string | null = null;
   private unlockedBlueprints: FurnitureId[] = [];
   private ownedFurniture: Partial<Record<FurnitureId, number>> = {};
   private placedFurniture: PlacedFurniture[] = [];
+  private stationPositions: StationPositions = {
+    anvil: { ...DEFAULT_STATION_POSITIONS.anvil },
+    furnace: { ...DEFAULT_STATION_POSITIONS.furnace },
+    raceAltar: { ...DEFAULT_STATION_POSITIONS.raceAltar },
+  };
+  private defeatedBossKinds: string[] = [];
   private placingFurnitureId: FurnitureId | null = null;
+  private placingRotation: FurnitureRotation = 0;
+  private movingFurnitureId: string | null = null;
+  private movingFurnitureBackup: PlacedFurniture | null = null;
+  private movingStationKind: StationKind | null = null;
+  private editFurnitureMode = false;
+  private furnitureSidebarOpen = false;
   private placementPointerActive = false;
   private houseSleepTimer = 0;
+  private seatState: { instanceId: string; x: number; y: number } | null = null;
   private activeFurnitureInstanceId: string | null = null;
   private activeFurnitureTimer = 0;
+  private activeCampfireInstanceId: string | null = null;
   private swingState: SwingState | null = null;
+  private coopGardenOverride: {
+    placedFurniture: PlacedFurniture[];
+    stationPositions: StationPositions;
+  } | null = null;
+  private coopSwingRider: CoopSwingRiderState | null = null;
+  private coopRoastingPeers = new Map<string, CoopRoastingPeer>();
+  private localRoastState: {
+    distance: number;
+    roast: number;
+    finished: boolean;
+    instanceId: string | null;
+  } | null = null;
   private poolRipples: PoolRipple[] = [];
   private poolRippleSpawnTimer = 0;
   private nextFurnitureSeq = 1;
@@ -849,7 +892,7 @@ export class GameEngine {
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (this.placingFurnitureId && this.zone === 'surface') {
+    if (this.isPlacingOrMovingActive()) {
       this.pointerScreenX = e.clientX;
       this.pointerScreenY = e.clientY;
       this.hasPointerMoved = true;
@@ -870,6 +913,7 @@ export class GameEngine {
       this.backpackOpen ||
       this.raceModalOpen ||
       this.blueprintModalOpen ||
+      this.pedestalModalInstanceId ||
       this.marshmallowModalOpen ||
       this.neighborModalOpen ||
       this.settingsOpen
@@ -882,7 +926,7 @@ export class GameEngine {
       }
       return;
     }
-    if (this.placingFurnitureId && this.zone === 'surface') {
+    if (this.isPlacingOrMovingActive()) {
       this.pointerScreenX = e.clientX;
       this.pointerScreenY = e.clientY;
       this.hasPointerMoved = true;
@@ -893,10 +937,16 @@ export class GameEngine {
       }
       if (e.button === 0 || e.pointerType === 'touch' || e.button === -1) {
         const w = this.screenToWorld(e.clientX, e.clientY);
-        const def = getFurnitureDef(this.placingFurnitureId);
-        const tx = Math.floor(w.x / TILE_SIZE - (def.tileW - 1) * 0.5);
-        const ty = Math.floor(w.y / TILE_SIZE - (def.tileH - 1) * 0.5);
-        this.tryPlaceFurnitureAt(tx, ty);
+        if (this.movingStationKind) {
+          this.tryMoveStationAt(Math.floor(w.x / TILE_SIZE), Math.floor(w.y / TILE_SIZE));
+          return;
+        }
+        if (this.placingFurnitureId) {
+          const eff = getEffectiveFurnitureSize(this.placingFurnitureId, this.placingRotation);
+          const tx = Math.floor(w.x / TILE_SIZE - (eff.tileW - 1) * 0.5);
+          const ty = Math.floor(w.y / TILE_SIZE - (eff.tileH - 1) * 0.5);
+          this.tryPlaceFurnitureAt(tx, ty);
+        }
         return;
       }
     }
@@ -995,16 +1045,28 @@ export class GameEngine {
         this.setBlueprintModalOpen(false);
         return;
       }
+      if (this.pedestalModalInstanceId) {
+        this.setPedestalModalInstanceId(null);
+        return;
+      }
       if (this.marshmallowModalOpen) {
         this.setMarshmallowModalOpen(false);
+        return;
+      }
+      if (this.seatState) {
+        this.standUpFromSeat();
         return;
       }
       if (this.swingState) {
         this.stopSwinging();
         return;
       }
-      if (this.placingFurnitureId) {
+      if (this.isPlacingOrMovingActive()) {
         this.cancelPlacingFurniture();
+        return;
+      }
+      if (this.editFurnitureMode) {
+        this.setEditFurnitureMode(false);
         return;
       }
       if (this.phase === 'playing') {
@@ -1016,6 +1078,26 @@ export class GameEngine {
     }
 
     if (this.phase !== 'playing') return;
+
+    if (this.seatState) {
+      if (
+        code === 'KeyE' ||
+        code === 'KeyW' ||
+        code === 'KeyA' ||
+        code === 'KeyS' ||
+        code === 'KeyD' ||
+        code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight' ||
+        code === 'Space'
+      ) {
+        e.preventDefault();
+        this.standUpFromSeat();
+        return;
+      }
+      return;
+    }
 
     if (this.swingState) {
       if (code === 'Space' || code === 'KeyW' || code === 'ArrowUp' || code === 'KeyJ') {
@@ -1038,6 +1120,7 @@ export class GameEngine {
       this.backpackOpen ||
       this.raceModalOpen ||
       this.blueprintModalOpen ||
+      this.pedestalModalInstanceId ||
       this.marshmallowModalOpen ||
       this.neighborModalOpen
     ) {
@@ -1049,6 +1132,7 @@ export class GameEngine {
         if (this.backpackOpen) this.setBackpackOpen(false);
         if (this.raceModalOpen) this.setRaceModalOpen(false);
         if (this.blueprintModalOpen) this.setBlueprintModalOpen(false);
+        if (this.pedestalModalInstanceId) this.setPedestalModalInstanceId(null);
         if (this.neighborModalOpen) this.setNeighborModalOpen(false);
       } else if (code === 'KeyB' && this.backpackOpen) {
         e.preventDefault();
@@ -1071,24 +1155,35 @@ export class GameEngine {
       this.setBackpackOpen(true);
     } else if (code === 'Space' || code === 'KeyJ') {
       e.preventDefault();
-      if (this.placingFurnitureId && this.zone === 'surface') {
+      if (this.isPlacingOrMovingActive()) {
         this.confirmPlaceFurniture();
         return;
       }
       this.attackBufferedTimer = 0.12;
-    } else if (code === 'Enter' && this.placingFurnitureId && this.zone === 'surface') {
+    } else if (code === 'Enter' && this.isPlacingOrMovingActive()) {
       e.preventDefault();
       this.confirmPlaceFurniture();
+      return;
+    } else if (code === 'KeyR' && this.isPlacingOrMovingActive()) {
+      e.preventDefault();
+      this.rotatePlacingFurniture();
       return;
     } else if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyR') {
       e.preventDefault();
       this.triggerRoll();
     } else if (code === 'KeyF') {
       e.preventDefault();
+      if (this.editFurnitureMode && (this.zone === 'surface' || this.zone === 'house')) {
+        const near = this.findNearestPlacedFurnitureInZone(this.zone);
+        if (near && !this.isCoopGuest()) {
+          this.pickUpPlacedFurniture(near.instanceId);
+          return;
+        }
+      }
       this.triggerWeaponAbility();
     } else if (code === 'KeyE') {
       e.preventDefault();
-      if (this.placingFurnitureId && this.zone === 'surface') {
+      if (this.isPlacingOrMovingActive()) {
         this.confirmPlaceFurniture();
         return;
       }
@@ -1488,8 +1583,9 @@ export class GameEngine {
   public pushRemoteForgePopup(evt: CoopForgeEvent): void {
     const isGodHit = evt.label.toLowerCase().includes('god hit');
     const peer = this.remotePeers.get(evt.peerId);
-    const fx = peer ? peer.x : evt.x || ANVIL_TILE.x * TILE_SIZE + 16;
-    const fy = peer ? peer.y : evt.y || ANVIL_TILE.y * TILE_SIZE + 16;
+    const anvil = this.getActiveStationPositions().anvil;
+    const fx = peer ? peer.x : evt.x || anvil.tx * TILE_SIZE + 16;
+    const fy = peer ? peer.y : evt.y || anvil.ty * TILE_SIZE + 16;
     const maxLife = isGodHit ? 2.1 : evt.kind === 'complete' || evt.kind === 'orbit_lost' ? 2.2 : 1.45;
     this.forgePopups.push({
       id: this.nextForgePopupId++,
@@ -1871,18 +1967,164 @@ export class GameEngine {
     this.pushHud(true);
   }
 
-  public setMarshmallowModalOpen(open: boolean): void {
+  private isCoopGuest(): boolean {
+    return this.coopGardenOverride !== null;
+  }
+
+  private getActivePlacedFurniture(): PlacedFurniture[] {
+    return this.coopGardenOverride ? this.coopGardenOverride.placedFurniture : this.placedFurniture;
+  }
+
+  private getActiveStationPositions(): StationPositions {
+    return this.coopGardenOverride ? this.coopGardenOverride.stationPositions : this.stationPositions;
+  }
+
+  private getAllDefeatedBossKinds(): string[] {
+    return Array.from(
+      new Set([...getBossKindsFromDepths(this.defeatedBossDepths), ...this.defeatedBossKinds]),
+    );
+  }
+
+  private isPlacingOrMovingActive(): boolean {
+    return Boolean(this.placingFurnitureId || this.movingStationKind);
+  }
+
+  private notifyGardenChanged(): void {
+    if (!this.isCoopGuest()) {
+      this.coopCallbacks?.onGardenChanged?.(this.placedFurniture, this.stationPositions);
+    }
+  }
+
+  public applyCoopGardenSync(
+    placedFurniture: PlacedFurniture[],
+    stationPositions: StationPositions,
+    swingRider: CoopSwingRiderState | null,
+  ): void {
+    this.coopGardenOverride = {
+      placedFurniture: placedFurniture.map((p) => ({ ...p })),
+      stationPositions: {
+        anvil: { ...stationPositions.anvil },
+        furnace: { ...stationPositions.furnace },
+        raceAltar: { ...stationPositions.raceAltar },
+      },
+    };
+    this.coopSwingRider = swingRider ? { ...swingRider } : null;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public clearCoopGardenSync(): void {
+    this.coopGardenOverride = null;
+    this.coopSwingRider = null;
+    this.coopRoastingPeers.clear();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public applyCoopSwingState(rider: CoopSwingRiderState | null): void {
+    this.coopSwingRider = rider ? { ...rider } : null;
+    if (rider && rider.peerId === this.coopLocalId) {
+      if (!this.swingState || this.swingState.instanceId !== rider.instanceId) {
+        this.swingState = createSwingState(rider.instanceId);
+        this.pvx = 0;
+        this.pvy = 0;
+        this.keysHeld.clear();
+        this.mouseDown = false;
+        sound.playPickup();
+        this.showToast('Spam Pump [Space] to fly higher — spin really fast for a full loop!');
+      }
+    } else if (this.swingState && (!rider || rider.peerId !== this.coopLocalId)) {
+      // Another player took or host cleared swing lock
+      this.swingState = null;
+    }
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public handleCoopSwingDenied(occupiedBy: string): void {
+    sound.playMineHit(false);
+    this.showToast(`${occupiedBy} is already riding this swing!`);
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public getCurrentSwingRider(): CoopSwingRiderState | null {
+    return this.coopSwingRider;
+  }
+
+  public applyCoopRoastState(peerId: string, state: CoopRoastingPeer | null): void {
+    if (!peerId || peerId === this.coopLocalId) return;
+    if (!state) {
+      this.coopRoastingPeers.delete(peerId);
+    } else {
+      this.coopRoastingPeers.set(peerId, { ...state });
+    }
+    this.hudDirty = true;
+  }
+
+  public updateLocalRoastState(
+    state: { distance: number; roast: number; finished: boolean } | null,
+  ): void {
+    if (!state) {
+      this.localRoastState = null;
+      this.coopCallbacks?.onRoastState?.(null);
+      return;
+    }
+    const next = { ...state, instanceId: this.activeCampfireInstanceId };
+    this.localRoastState = next;
+    const localName =
+      this.coopMembers.find((m) => m.id === this.coopLocalId)?.name || 'You';
+    this.coopCallbacks?.onRoastState?.({
+      peerId: this.coopLocalId,
+      peerName: localName,
+      instanceId: next.instanceId,
+      distance: next.distance,
+      roast: next.roast,
+      finished: next.finished,
+    });
+  }
+
+  private getCampfireRoasterVisuals(instanceId: string): CampfireRoasterVisual[] {
+    const out: CampfireRoasterVisual[] = [];
+    if (this.marshmallowModalOpen && this.localRoastState && this.localRoastState.instanceId === instanceId) {
+      out.push({
+        peerName: 'You',
+        distance: this.localRoastState.distance,
+        roast: this.localRoastState.roast,
+        finished: this.localRoastState.finished,
+      });
+    }
+    for (const r of this.coopRoastingPeers.values()) {
+      if (!r.instanceId || r.instanceId === instanceId) {
+        out.push({
+          peerName: r.peerName,
+          distance: r.distance,
+          roast: r.roast,
+          finished: r.finished,
+        });
+      }
+    }
+    return out;
+  }
+
+  public setMarshmallowModalOpen(open: boolean, campfireInstanceId?: string | null): void {
     this.marshmallowModalOpen = open;
     if (open) {
+      this.activeCampfireInstanceId = campfireInstanceId ?? this.activeCampfireInstanceId;
       this.forgeOpen = false;
       this.furnaceOpen = false;
       this.gemModalOpen = false;
       this.backpackOpen = false;
       this.raceModalOpen = false;
       this.blueprintModalOpen = false;
+      this.pedestalModalInstanceId = null;
       this.neighborModalOpen = false;
       this.settingsOpen = false;
       this.swingState = null;
+      this.seatState = null;
+    } else {
+      this.activeCampfireInstanceId = null;
+      this.updateLocalRoastState(null);
     }
     this.keysHeld.clear();
     this.mouseDown = false;
@@ -1907,13 +2149,40 @@ export class GameEngine {
   }
 
   public startSwinging(instanceId: string): void {
-    const pf = this.placedFurniture.find((p) => p.instanceId === instanceId && p.id === 'garden_swing');
+    const activePlaced = this.getActivePlacedFurniture();
+    const pf = activePlaced.find((p) => p.instanceId === instanceId && p.id === 'garden_swing');
     if (!pf) return;
+    // Enforce 1 person per swing in co-op!
+    if (this.coopSwingRider && this.coopSwingRider.instanceId === instanceId && this.coopSwingRider.peerId !== this.coopLocalId) {
+      sound.playMineHit(false);
+      this.showToast(`${this.coopSwingRider.peerName} is already riding this swing!`);
+      this.hudDirty = true;
+      this.pushHud(true);
+      return;
+    }
+    if (this.isCoopGuest() && this.coopCallbacks?.onSwingRequest) {
+      this.coopCallbacks.onSwingRequest(instanceId);
+      return;
+    }
     this.swingState = createSwingState(instanceId);
+    this.seatState = null;
     this.pvx = 0;
     this.pvy = 0;
     this.keysHeld.clear();
     this.mouseDown = false;
+    const localName = this.coopMembers.find((m) => m.id === this.coopLocalId)?.name || 'Host';
+    if (this.coopTeamSize > 1) {
+      const rider: CoopSwingRiderState = {
+        instanceId,
+        peerId: this.coopLocalId,
+        peerName: localName,
+        angle: this.swingState.angle,
+        omega: this.swingState.omega,
+        fullLoops: 0,
+      };
+      this.coopSwingRider = rider;
+      this.coopCallbacks?.onSwingState?.(rider);
+    }
     sound.playPickup();
     this.showToast('Spam Pump [Space] to fly higher — spin really fast for a full loop!');
     this.hudDirty = true;
@@ -1923,12 +2192,23 @@ export class GameEngine {
   public pumpCurrentSwing(): void {
     if (!this.swingState) return;
     this.swingState = pumpSwing(this.swingState);
-    const pf = this.placedFurniture.find((p) => p.instanceId === this.swingState?.instanceId);
+    const pf = this.getActivePlacedFurniture().find((p) => p.instanceId === this.swingState?.instanceId);
     if (pf) {
-      const def = getFurnitureDef('garden_swing');
-      const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
-      const cy = (pf.ty + def.tileH * 0.5) * TILE_SIZE;
+      const eff = getEffectiveFurnitureSize('garden_swing', pf.rotation ?? 0);
+      const cx = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
+      const cy = (pf.ty + eff.tileH * 0.5) * TILE_SIZE;
       this.spawnBurst(cx, cy, 3, '#fde68a', '#fef9c3');
+    }
+    if (this.coopTeamSize > 1) {
+      const localName = this.coopMembers.find((m) => m.id === this.coopLocalId)?.name || 'Player';
+      this.coopCallbacks?.onSwingState?.({
+        instanceId: this.swingState.instanceId,
+        peerId: this.coopLocalId,
+        peerName: localName,
+        angle: this.swingState.angle,
+        omega: this.swingState.omega,
+        fullLoops: this.swingState.fullLoops,
+      });
     }
     sound.playSwing(false);
     this.hudDirty = true;
@@ -1937,13 +2217,22 @@ export class GameEngine {
 
   public stopSwinging(): void {
     if (!this.swingState) return;
-    const pf = this.placedFurniture.find((p) => p.instanceId === this.swingState?.instanceId);
+    const prevInstanceId = this.swingState.instanceId;
+    const pf = this.getActivePlacedFurniture().find((p) => p.instanceId === prevInstanceId);
     const loops = this.swingState.fullLoops;
     this.swingState = null;
+    if (this.coopSwingRider?.peerId === this.coopLocalId) {
+      this.coopSwingRider = null;
+    }
+    if (this.isCoopGuest()) {
+      this.coopCallbacks?.onSwingLeave?.(prevInstanceId);
+    } else if (this.coopTeamSize > 1) {
+      this.coopCallbacks?.onSwingState?.(null);
+    }
     if (pf) {
-      const def = getFurnitureDef('garden_swing');
-      this.px = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
-      this.py = (pf.ty + def.tileH) * TILE_SIZE + 8;
+      const eff = getEffectiveFurnitureSize('garden_swing', pf.rotation ?? 0);
+      this.px = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
+      this.py = (pf.ty + eff.tileH) * TILE_SIZE + 8;
     }
     sound.playPickup();
     this.showToast(
@@ -1951,6 +2240,47 @@ export class GameEngine {
         ? `Hopped off! You pulled off ${loops} full 360° loop${loops === 1 ? '' : 's'}!`
         : 'Hopped off the garden swing.',
     );
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public sitOnSeat(pf: PlacedFurniture): void {
+    const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+    const sx = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
+    const sy = (pf.ty + eff.tileH * 0.5) * TILE_SIZE - 4;
+    this.seatState = { instanceId: pf.instanceId, x: sx, y: sy };
+    this.px = sx;
+    this.py = sy;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.keysHeld.clear();
+    sound.playPickup();
+    this.showToast(`Relaxing on the ${getFurnitureDef(pf.id).name}. Move or press E to stand up.`);
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public standUpFromSeat(): void {
+    if (!this.seatState) return;
+    const pf = this.getActivePlacedFurniture().find((p) => p.instanceId === this.seatState?.instanceId);
+    this.seatState = null;
+    if (pf) {
+      const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+      const candidates = [
+        { tx: pf.tx, ty: pf.ty + eff.tileH },
+        { tx: pf.tx - 1, ty: pf.ty },
+        { tx: pf.tx + eff.tileW, ty: pf.ty },
+        { tx: pf.tx, ty: pf.ty - 1 },
+      ];
+      for (const c of candidates) {
+        if (!this.isTileBlocked(c.tx, c.ty)) {
+          this.px = c.tx * TILE_SIZE + TILE_SIZE * 0.5;
+          this.py = c.ty * TILE_SIZE + TILE_SIZE * 0.5;
+          break;
+        }
+      }
+    }
+    sound.playPickup();
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -1965,8 +2295,10 @@ export class GameEngine {
     this.camY = (HOUSE_HEIGHT * TILE_SIZE) / 2;
     this.houseSleepTimer = 0;
     this.swingState = null;
+    this.seatState = null;
     this.marshmallowModalOpen = false;
-    this.placingFurnitureId = null;
+    this.pedestalModalInstanceId = null;
+    this.movingStationKind = null;
     sound.playPickup();
     this.hudDirty = true;
     this.pushHud(true);
@@ -1979,7 +2311,9 @@ export class GameEngine {
     this.pvx = 0;
     this.pvy = 0;
     this.houseSleepTimer = 0;
+    this.seatState = null;
     this.blueprintModalOpen = false;
+    this.pedestalModalInstanceId = null;
     this.camX = this.px;
     this.camY = this.py;
     this.clampCameraToWorld();
@@ -1988,8 +2322,99 @@ export class GameEngine {
     this.pushHud(true);
   }
 
+  public setEditFurnitureMode(enabled: boolean): void {
+    if (this.isCoopGuest() && enabled) {
+      this.showToast("Only the team host can edit the host's garden & cottage!");
+      return;
+    }
+    this.editFurnitureMode = enabled;
+    if (enabled) {
+      this.blueprintModalOpen = false;
+      this.furnitureSidebarOpen = true;
+      if (this.zone !== 'surface' && this.zone !== 'house') {
+        this.exitHouse();
+      }
+      this.showToast('Edit Mode ON — approach items to Move [E] or Pick Up [F], or use the side panel!');
+    } else {
+      this.cancelPlacingFurniture();
+    }
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setFurnitureSidebarOpen(open: boolean): void {
+    this.furnitureSidebarOpen = open;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setPedestalModalInstanceId(instanceId: string | null): void {
+    this.pedestalModalInstanceId = instanceId;
+    if (instanceId) {
+      this.forgeOpen = false;
+      this.furnaceOpen = false;
+      this.gemModalOpen = false;
+      this.backpackOpen = false;
+      this.raceModalOpen = false;
+      this.blueprintModalOpen = false;
+      this.marshmallowModalOpen = false;
+      this.neighborModalOpen = false;
+      this.settingsOpen = false;
+    }
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setPedestalGear(instanceId: string, gearId: string | null): void {
+    if (this.isCoopGuest()) {
+      this.showToast('Only the host can change gear on their pedestals.');
+      return;
+    }
+    const idx = this.placedFurniture.findIndex(
+      (p) => p.instanceId === instanceId && p.id === 'gear_pedestal',
+    );
+    if (idx < 0) return;
+    const target = this.placedFurniture[idx];
+    const currentGear = target.displayGear;
+    if (!gearId) {
+      if (!currentGear) return;
+      this.backpackGear = [this.normalizeGearItem(currentGear), ...this.backpackGear];
+      this.placedFurniture = this.placedFurniture.map((p, i) =>
+        i === idx ? { ...p, displayGear: undefined } : p,
+      );
+      sound.playPickup();
+      this.showToast(`Retrieved ${currentGear.name} back to your Backpack.`);
+    } else {
+      const bIdx = this.backpackGear.findIndex((g) => g.id === gearId);
+      if (bIdx < 0) return;
+      const chosen = this.backpackGear[bIdx];
+      const nextBag = this.backpackGear.filter((_, i) => i !== bIdx);
+      if (currentGear) {
+        nextBag.unshift(this.normalizeGearItem(currentGear));
+      }
+      this.backpackGear = nextBag;
+      this.placedFurniture = this.placedFurniture.map((p, i) =>
+        i === idx ? { ...p, displayGear: { ...chosen } } : p,
+      );
+      sound.playCosmicChime();
+      this.showToast(`Placed ${chosen.name} on the Display Pedestal!`);
+    }
+    this.saveToStorage();
+    this.notifyGardenChanged();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
   public unlockBlueprint(id: FurnitureId): void {
-    const res = unlockBlueprintRule(id, this.unlockedBlueprints, this.gold, this.stash);
+    const res = unlockBlueprintRule(
+      id,
+      this.unlockedBlueprints,
+      this.gold,
+      this.stash,
+      this.getAllDefeatedBossKinds(),
+    );
     this.showToast(res.message);
     if (!res.ok) {
       sound.playMineHit(false);
@@ -2007,7 +2432,13 @@ export class GameEngine {
   }
 
   public buildFurniture(id: FurnitureId): void {
-    const res = buildFurnitureRule(id, this.unlockedBlueprints, this.ownedFurniture, this.gold);
+    const res = buildFurnitureRule(
+      id,
+      this.unlockedBlueprints,
+      this.ownedFurniture,
+      this.gold,
+      this.placedFurniture,
+    );
     this.showToast(res.message);
     if (!res.ok) {
       sound.playMineHit(false);
@@ -2024,30 +2455,131 @@ export class GameEngine {
   }
 
   public startPlacingFurniture(id: FurnitureId): void {
+    if (this.isCoopGuest()) {
+      this.showToast("Only the team host can edit the host's garden & cottage!");
+      return;
+    }
     if ((this.ownedFurniture[id] ?? 0) <= 0) {
       this.showToast('Build one first before placing it!');
       return;
     }
     this.blueprintModalOpen = false;
-    if (this.zone === 'house') {
+    this.movingFurnitureId = null;
+    this.movingFurnitureBackup = null;
+    this.movingStationKind = null;
+    this.placingRotation = 0;
+    const def = getFurnitureDef(id);
+    if (this.zone === 'house' && !isFurnitureAllowedInZone(id, 'house')) {
       this.exitHouse();
     }
-    if (this.zone !== 'surface') {
-      this.showToast('Head back to your Garden Smithy to place furniture!');
+    if (this.zone !== 'surface' && this.zone !== 'house') {
+      this.showToast('Head back to your Garden Smithy or Cottage to place furniture!');
       this.hudDirty = true;
       this.pushHud(true);
       return;
     }
     this.placingFurnitureId = id;
     this.placementPointerActive = false;
-    this.showToast(`Click or tap garden to place ${getFurnitureDef(id).name} (Esc to cancel)`);
+    this.showToast(`Click/tap to place ${def.name} · [R] Rotate · [Esc] Cancel`);
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public startMovingPlacedFurniture(instanceId: string): void {
+    if (this.isCoopGuest()) {
+      this.showToast("Only the team host can move furniture!");
+      return;
+    }
+    const target = this.placedFurniture.find((p) => p.instanceId === instanceId);
+    if (!target) return;
+    const targetZone: FurnitureZone = target.zone ?? 'surface';
+    if (this.zone !== targetZone) {
+      if (targetZone === 'house') this.enterHouse();
+      else this.exitHouse();
+    }
+    this.blueprintModalOpen = false;
+    this.movingStationKind = null;
+    this.movingFurnitureId = target.instanceId;
+    this.movingFurnitureBackup = { ...target };
+    this.placingFurnitureId = target.id;
+    this.placingRotation = target.rotation ?? 0;
+    this.placementPointerActive = false;
+    this.showToast(`Moving ${getFurnitureDef(target.id).name} · [R] Rotate · [Esc] Cancel`);
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public rotatePlacedFurnitureInPlace(instanceId: string): void {
+    if (this.isCoopGuest()) return;
+    const idx = this.placedFurniture.findIndex((p) => p.instanceId === instanceId);
+    if (idx < 0) return;
+    const pf = this.placedFurniture[idx];
+    const nextRot = (((pf.rotation ?? 0) + 1) % 4) as FurnitureRotation;
+    const zone: FurnitureZone = pf.zone ?? 'surface';
+    const isBlocked =
+      zone === 'house'
+        ? (x: number, y: number) => this.isHouseTileBlockedForFurniture(x, y)
+        : (x: number, y: number) => this.isSurfaceTileBlockedForFurniture(x, y);
+    if (
+      !canPlaceFurnitureAt(pf.id, pf.tx, pf.ty, this.placedFurniture, isBlocked, {
+        zone,
+        rotation: nextRot,
+        ignoreInstanceId: pf.instanceId,
+      })
+    ) {
+      sound.playMineHit(false);
+      this.showToast('Not enough room to rotate here!');
+      return;
+    }
+    this.placedFurniture = this.placedFurniture.map((p, i) =>
+      i === idx ? { ...p, rotation: nextRot } : p,
+    );
+    sound.playPickup();
+    this.saveToStorage();
+    this.notifyGardenChanged();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public startMovingStation(kind: StationKind): void {
+    if (this.isCoopGuest()) {
+      this.showToast('Only the team host can move forging stations!');
+      return;
+    }
+    if (this.zone === 'house') {
+      this.exitHouse();
+    }
+    if (this.zone !== 'surface') {
+      this.showToast('Return to your Garden Smithy to move stations!');
+      return;
+    }
+    this.blueprintModalOpen = false;
+    this.placingFurnitureId = null;
+    this.movingFurnitureId = null;
+    this.movingFurnitureBackup = null;
+    this.movingStationKind = kind;
+    this.placementPointerActive = false;
+    const label = kind === 'anvil' ? 'Anvil' : kind === 'furnace' ? 'Furnace' : 'Race Table';
+    this.showToast(`Click/tap an open garden tile to move your ${label} (Esc to cancel)`);
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public rotatePlacingFurniture(): void {
+    if (!this.placingFurnitureId) return;
+    this.placingRotation = ((this.placingRotation + 1) % 4) as FurnitureRotation;
+    sound.playPickup();
     this.hudDirty = true;
     this.pushHud(true);
   }
 
   public cancelPlacingFurniture(): void {
-    if (!this.placingFurnitureId) return;
+    if (!this.placingFurnitureId && !this.movingStationKind) return;
     this.placingFurnitureId = null;
+    this.movingFurnitureId = null;
+    this.movingFurnitureBackup = null;
+    this.movingStationKind = null;
+    this.placingRotation = 0;
     this.placementPointerActive = false;
     this.showToast('Placement cancelled.');
     this.hudDirty = true;
@@ -2055,51 +2587,179 @@ export class GameEngine {
   }
 
   public confirmPlaceFurniture(): void {
-    if (!this.placingFurnitureId || this.zone !== 'surface') return;
+    if (this.movingStationKind && this.zone === 'surface') {
+      const target = this.getCurrentStationPlacementTile();
+      if (target) this.tryMoveStationAt(target.tx, target.ty);
+      return;
+    }
+    if (!this.placingFurnitureId || (this.zone !== 'surface' && this.zone !== 'house')) return;
     const target = this.getCurrentPlacementTile(this.placingFurnitureId);
     if (!target) {
-      this.showToast('Cannot find an open garden spot nearby!');
+      this.showToast('Cannot find an open spot nearby!');
       return;
     }
     this.tryPlaceFurnitureAt(target.tx, target.ty);
   }
 
+  private getCurrentStationPlacementTile(): { tx: number; ty: number } {
+    if (this.placementPointerActive && this.hasPointerMoved) {
+      const w = this.screenToWorld(this.pointerScreenX, this.pointerScreenY);
+      return { tx: Math.floor(w.x / TILE_SIZE), ty: Math.floor(w.y / TILE_SIZE) };
+    }
+    return {
+      tx: Math.floor(this.px / TILE_SIZE) + 1,
+      ty: Math.floor(this.py / TILE_SIZE),
+    };
+  }
+
+  private canMoveStationTo(kind: StationKind, tx: number, ty: number): boolean {
+    if (tx < 1 || ty < 3 || tx >= SURFACE_WIDTH - 1 || ty >= SURFACE_HEIGHT - 1) return false;
+    const t = this.surfaceTiles[ty * SURFACE_WIDTH + tx];
+    if (t === 3 || t === 4 || t === 5) return false;
+    if (tx >= 8 && tx <= 9 && ty >= 9 && ty <= 10) return false; // doorway
+    if (tx >= 26 && tx <= 28 && ty >= 11 && ty <= 13) return false; // cave mouth
+    if (tx === SIGNPOST_TILE.x && ty === SIGNPOST_TILE.y) return false;
+    const pos = this.stationPositions;
+    if (kind !== 'anvil' && tx === pos.anvil.tx && ty === pos.anvil.ty) return false;
+    if (kind !== 'furnace' && tx === pos.furnace.tx && ty === pos.furnace.ty) return false;
+    if (kind !== 'raceAltar' && tx === pos.raceAltar.tx && ty === pos.raceAltar.ty) return false;
+    for (const pf of this.placedFurniture) {
+      if ((pf.zone ?? 'surface') !== 'surface') continue;
+      const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+      if (tx >= pf.tx && tx < pf.tx + eff.tileW && ty >= pf.ty && ty < pf.ty + eff.tileH) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private tryMoveStationAt(tx: number, ty: number): void {
+    const kind = this.movingStationKind;
+    if (!kind) return;
+    if (!this.canMoveStationTo(kind, tx, ty)) {
+      sound.playMineHit(false);
+      this.showToast('Pick an open grass/path tile for that station!');
+      this.hudDirty = true;
+      this.pushHud(true);
+      return;
+    }
+    this.stationPositions = {
+      ...this.stationPositions,
+      [kind]: { tx, ty },
+    };
+    this.movingStationKind = null;
+    this.placementPointerActive = false;
+    sound.playOreBreak();
+    const label = kind === 'anvil' ? 'Anvil' : kind === 'furnace' ? 'Furnace' : 'Race Table';
+    this.spawnBurst(tx * TILE_SIZE + 16, ty * TILE_SIZE + 16, 14, '#fde68a', '#38bdf8');
+    this.showToast(`Moved ${label}!`);
+    this.saveToStorage();
+    this.notifyGardenChanged();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  private isHouseTileBlockedForFurniture(tx: number, ty: number): boolean {
+    if (tx < 1 || tx >= HOUSE_WIDTH - 1 || ty < 2 || ty >= HOUSE_HEIGHT - 1) return true;
+    if (
+      tx >= HOUSE_BED_RECT.x &&
+      tx < HOUSE_BED_RECT.x + HOUSE_BED_RECT.w &&
+      ty >= HOUSE_BED_RECT.y &&
+      ty < HOUSE_BED_RECT.y + HOUSE_BED_RECT.h
+    ) return true;
+    if (
+      tx >= HOUSE_BLUEPRINT_RECT.x &&
+      tx < HOUSE_BLUEPRINT_RECT.x + HOUSE_BLUEPRINT_RECT.w &&
+      ty >= HOUSE_BLUEPRINT_RECT.y &&
+      ty < HOUSE_BLUEPRINT_RECT.y + HOUSE_BLUEPRINT_RECT.h
+    ) return true;
+    if (
+      tx >= HOUSE_TABLE_RECT.x &&
+      tx < HOUSE_TABLE_RECT.x + HOUSE_TABLE_RECT.w &&
+      ty >= HOUSE_TABLE_RECT.y &&
+      ty < HOUSE_TABLE_RECT.y + HOUSE_TABLE_RECT.h
+    ) return true;
+    if (tx === HOUSE_CHAIR_LEFT.x && ty === HOUSE_CHAIR_LEFT.y) return true;
+    if (tx === HOUSE_CHAIR_RIGHT.x && ty === HOUSE_CHAIR_RIGHT.y) return true;
+    return false;
+  }
+
   private getCurrentPlacementTile(id: FurnitureId): { tx: number; ty: number } | null {
-    const def = getFurnitureDef(id);
+    const eff = getEffectiveFurnitureSize(id, this.placingRotation);
+    const zone: FurnitureZone = this.zone === 'house' ? 'house' : 'surface';
+    const isBlocked =
+      zone === 'house'
+        ? (x: number, y: number) => this.isHouseTileBlockedForFurniture(x, y)
+        : (x: number, y: number) => this.isSurfaceTileBlockedForFurniture(x, y);
     if (this.placementPointerActive && this.hasPointerMoved) {
       const w = this.screenToWorld(this.pointerScreenX, this.pointerScreenY);
       return {
-        tx: Math.floor(w.x / TILE_SIZE - (def.tileW - 1) * 0.5),
-        ty: Math.floor(w.y / TILE_SIZE - (def.tileH - 1) * 0.5),
+        tx: Math.floor(w.x / TILE_SIZE - (eff.tileW - 1) * 0.5),
+        ty: Math.floor(w.y / TILE_SIZE - (eff.tileH - 1) * 0.5),
       };
     }
     const originTx = Math.floor(this.px / TILE_SIZE);
     const originTy = Math.floor(this.py / TILE_SIZE);
-    const near = findNearestValidFurnitureTile(
-      id,
-      originTx,
-      originTy,
-      this.placedFurniture,
-      (x, y) => this.isSurfaceTileBlockedForFurniture(x, y),
-    );
+    const near = findNearestValidFurnitureTile(id, originTx, originTy, this.placedFurniture, isBlocked, 10, {
+      zone,
+      rotation: this.placingRotation,
+      ignoreInstanceId: this.movingFurnitureId ?? undefined,
+    });
     return near ?? { tx: originTx + 1, ty: originTy };
   }
 
+  private findNearestPlacedFurnitureInZone(zone: FurnitureZone): PlacedFurniture | null {
+    const list = this.getActivePlacedFurniture();
+    let best: PlacedFurniture | null = null;
+    let bestDist = 72;
+    for (const pf of list) {
+      if ((pf.zone ?? 'surface') !== zone) continue;
+      const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+      const cx = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
+      const cy = (pf.ty + eff.tileH * 0.5) * TILE_SIZE;
+      const d = Math.hypot(this.px - cx, this.py - cy);
+      if (d < Math.max(eff.tileW, eff.tileH) * 24 + 28 && d < bestDist) {
+        bestDist = d;
+        best = pf;
+      }
+    }
+    return best;
+  }
+
   public pickUpPlacedFurniture(instanceId: string): void {
+    if (this.isCoopGuest()) {
+      this.showToast('Only the team host can pick up furniture!');
+      return;
+    }
     const res = removePlacedFurniture(this.placedFurniture, this.ownedFurniture, instanceId);
     if (!res.ok || !res.removed) return;
+    // Safely return any gear displayed on a pedestal back to the player's Backpack!
+    if (res.removed.displayGear) {
+      this.backpackGear = [this.normalizeGearItem(res.removed.displayGear), ...this.backpackGear];
+      this.showToast(
+        `Picked up ${getFurnitureDef(res.removed.id).name} (${res.removed.displayGear.name} returned to Bag).`,
+      );
+    } else {
+      this.showToast(`Picked up ${getFurnitureDef(res.removed.id).name}.`);
+    }
     this.placedFurniture = res.nextPlaced;
     this.ownedFurniture = res.nextOwned;
     if (this.activeFurnitureInstanceId === instanceId) {
       this.activeFurnitureInstanceId = null;
       this.activeFurnitureTimer = 0;
     }
+    if (this.seatState?.instanceId === instanceId) {
+      this.seatState = null;
+    }
     if (this.swingState?.instanceId === instanceId) {
       this.swingState = null;
     }
+    if (this.pedestalModalInstanceId === instanceId) {
+      this.pedestalModalInstanceId = null;
+    }
     sound.playPickup();
-    this.showToast(`Picked up ${getFurnitureDef(res.removed.id).name}.`);
     this.saveToStorage();
+    this.notifyGardenChanged();
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -2107,14 +2767,63 @@ export class GameEngine {
   private tryPlaceFurnitureAt(tx: number, ty: number): void {
     if (!this.placingFurnitureId) return;
     const id = this.placingFurnitureId;
+    const zone: FurnitureZone = this.zone === 'house' ? 'house' : 'surface';
+    const isBlocked =
+      zone === 'house'
+        ? (x: number, y: number) => this.isHouseTileBlockedForFurniture(x, y)
+        : (x: number, y: number) => this.isSurfaceTileBlockedForFurniture(x, y);
+    const eff = getEffectiveFurnitureSize(id, this.placingRotation);
+    const def = getFurnitureDef(id);
+
+    // Moving an existing placed item (preserves instanceId & displayGear!)
+    if (this.movingFurnitureId && this.movingFurnitureBackup) {
+      if (
+        !canPlaceFurnitureAt(id, tx, ty, this.placedFurniture, isBlocked, {
+          zone,
+          rotation: this.placingRotation,
+          ignoreInstanceId: this.movingFurnitureId,
+        })
+      ) {
+        sound.playMineHit(false);
+        this.showToast('Cannot move there — pick an open spot!');
+        this.hudDirty = true;
+        this.pushHud(true);
+        return;
+      }
+      this.placedFurniture = this.placedFurniture.map((p) =>
+        p.instanceId === this.movingFurnitureId
+          ? { ...p, tx, ty, zone, rotation: this.placingRotation }
+          : p,
+      );
+      this.movingFurnitureId = null;
+      this.movingFurnitureBackup = null;
+      this.placingFurnitureId = null;
+      this.placementPointerActive = false;
+      sound.playOreBreak();
+      this.spawnBurst(
+        (tx + eff.tileW * 0.5) * TILE_SIZE,
+        (ty + eff.tileH * 0.5) * TILE_SIZE,
+        12,
+        '#fde68a',
+        def.accentColor,
+      );
+      this.showToast(`Moved ${def.name}!`);
+      this.saveToStorage();
+      this.notifyGardenChanged();
+      this.hudDirty = true;
+      this.pushHud(true);
+      return;
+    }
+
     const res = placeFurnitureRule(
       id,
       tx,
       ty,
       this.ownedFurniture,
       this.placedFurniture,
-      (x, y) => this.isSurfaceTileBlockedForFurniture(x, y),
+      isBlocked,
       `furn_${Date.now()}_${this.nextFurnitureSeq++}`,
+      { zone, rotation: this.placingRotation },
     );
     if (!res.ok) {
       sound.playMineHit(false);
@@ -2126,16 +2835,15 @@ export class GameEngine {
     this.ownedFurniture = res.nextOwned;
     this.placedFurniture = res.nextPlaced;
     sound.playOreBreak();
-    const def = getFurnitureDef(id);
     // Prevent trapping the player inside newly placed solid furniture
     if (!def.walkable) {
       const ptx = Math.floor(this.px / TILE_SIZE);
       const pty = Math.floor(this.py / TILE_SIZE);
-      if (ptx >= tx && ptx < tx + def.tileW && pty >= ty && pty < ty + def.tileH) {
+      if (ptx >= tx && ptx < tx + eff.tileW && pty >= ty && pty < ty + eff.tileH) {
         const candidates = [
           { x: tx - 1, y: pty },
-          { x: tx + def.tileW, y: pty },
-          { x: ptx, y: ty + def.tileH },
+          { x: tx + eff.tileW, y: pty },
+          { x: ptx, y: ty + eff.tileH },
           { x: ptx, y: ty - 1 },
         ];
         for (const c of candidates) {
@@ -2148,8 +2856,8 @@ export class GameEngine {
       }
     }
     this.spawnBurst(
-      (tx + def.tileW * 0.5) * TILE_SIZE,
-      (ty + def.tileH * 0.5) * TILE_SIZE,
+      (tx + eff.tileW * 0.5) * TILE_SIZE,
+      (ty + eff.tileH * 0.5) * TILE_SIZE,
       14,
       '#fde68a',
       def.accentColor,
@@ -2160,6 +2868,7 @@ export class GameEngine {
       this.placementPointerActive = false;
     }
     this.saveToStorage();
+    this.notifyGardenChanged();
     this.hudDirty = true;
     this.pushHud(true);
   }
@@ -2167,20 +2876,21 @@ export class GameEngine {
   private getRaceBonuses() {
     const rb = computeRaceBonuses(this.equippedRaces);
     const ub = computeCharUpgradeBonuses(this.charUpgrades);
+    const sb = computeBossStatueBonuses(this.getActivePlacedFurniture());
     return {
-      damageMult: rb.damageMult + ub.damagePct,
-      gemDamageMult: rb.gemDamageMult + ub.gemDamagePct,
-      defenseBonus: Math.min(0.65, rb.defenseBonus + ub.defenseBonus),
-      maxHpMult: rb.maxHpMult + ub.maxHpPct,
-      moveSpeedMult: rb.moveSpeedMult + ub.moveSpeedPct,
-      cooldownMult: Math.max(0.3, rb.cooldownMult - ub.cooldownReducePct),
+      damageMult: rb.damageMult + ub.damagePct + sb.damagePct,
+      gemDamageMult: rb.gemDamageMult + ub.gemDamagePct + sb.gemDamagePct,
+      defenseBonus: Math.min(0.7, rb.defenseBonus + ub.defenseBonus + sb.defensePct),
+      maxHpMult: rb.maxHpMult + ub.maxHpPct + sb.hpPct,
+      moveSpeedMult: rb.moveSpeedMult + ub.moveSpeedPct + sb.speedPct,
+      cooldownMult: Math.max(0.28, rb.cooldownMult - ub.cooldownReducePct - sb.cooldownPct),
       minePowerMult: rb.minePowerMult,
       oreDropMult: rb.oreDropMult + ub.oreDropPct,
       goldMult: rb.goldMult,
       forgeLevelBonus: rb.forgeLevelBonus,
       healOnKillPct: rb.healOnKillPct,
       regenPerSecPct: rb.regenPerSecPct,
-      luckBonus: ub.luckBonus,
+      luckBonus: ub.luckBonus + sb.luckPct,
     };
   }
 
@@ -2545,8 +3255,8 @@ export class GameEngine {
     this.stats.alloysSmelted += 1;
     sound.playForgeHammer();
     this.spawnBurst(
-      FURNACE_TILE.x * TILE_SIZE + 16,
-      FURNACE_TILE.y * TILE_SIZE + 12,
+      this.getActiveStationPositions().furnace.tx * TILE_SIZE + 16,
+      this.getActiveStationPositions().furnace.ty * TILE_SIZE + 12,
       20,
       '#f97316',
       res.alloy.highlight,
@@ -2577,8 +3287,8 @@ export class GameEngine {
     this.stats.itemsForged += 1;
     sound.playForgeHammer();
     this.spawnBurst(
-      ANVIL_TILE.x * TILE_SIZE + 16,
-      ANVIL_TILE.y * TILE_SIZE + 12,
+      this.getActiveStationPositions().anvil.tx * TILE_SIZE + 16,
+      this.getActiveStationPositions().anvil.ty * TILE_SIZE + 12,
       24,
       item.color,
       item.accentColor,
@@ -2611,8 +3321,8 @@ export class GameEngine {
     }
     sound.playOverheatMeltdown();
     this.spawnBurst(
-      FURNACE_TILE.x * TILE_SIZE + 16,
-      FURNACE_TILE.y * TILE_SIZE + 12,
+      this.getActiveStationPositions().furnace.tx * TILE_SIZE + 16,
+      this.getActiveStationPositions().furnace.ty * TILE_SIZE + 12,
       28,
       '#ef4444',
       '#fb923c',
@@ -2782,10 +3492,11 @@ export class GameEngine {
         : station === 'hammer'
           ? `Hammer Lv.${res.newLevel} (Wider Timing Bar!)`
           : `Bellows Lv.${res.newLevel} (Steadier Heat Bar!)`;
-    const burstPos = station === 'bellows' ? FURNACE_TILE : ANVIL_TILE;
+    const stations = this.getActiveStationPositions();
+    const burstTile = station === 'bellows' ? stations.furnace : stations.anvil;
     this.spawnBurst(
-      burstPos.x * TILE_SIZE + 16,
-      burstPos.y * TILE_SIZE + 12,
+      burstTile.tx * TILE_SIZE + 16,
+      burstTile.ty * TILE_SIZE + 12,
       18,
       '#fbbf24',
       '#fef08a',
@@ -2810,8 +3521,8 @@ export class GameEngine {
     const def = GEMS[res.upgradedGem.type];
     sound.playForgeHammer();
     this.spawnBurst(
-      ANVIL_TILE.x * TILE_SIZE + 16,
-      ANVIL_TILE.y * TILE_SIZE + 12,
+      this.getActiveStationPositions().anvil.tx * TILE_SIZE + 16,
+      this.getActiveStationPositions().anvil.ty * TILE_SIZE + 12,
       14,
       def.color,
       def.highlight,
@@ -2837,8 +3548,8 @@ export class GameEngine {
     const def = GEMS[gem.type];
     sound.playForgeHammer();
     this.spawnBurst(
-      ANVIL_TILE.x * TILE_SIZE + 16,
-      ANVIL_TILE.y * TILE_SIZE + 12,
+      this.getActiveStationPositions().anvil.tx * TILE_SIZE + 16,
+      this.getActiveStationPositions().anvil.ty * TILE_SIZE + 12,
       14,
       def.color,
       def.highlight,
@@ -2864,8 +3575,8 @@ export class GameEngine {
     const displayName = getGemDisplayName(infused);
     sound.playPickup();
     this.spawnBurst(
-      ANVIL_TILE.x * TILE_SIZE + 16,
-      ANVIL_TILE.y * TILE_SIZE + 12,
+      this.getActiveStationPositions().anvil.tx * TILE_SIZE + 16,
+      this.getActiveStationPositions().anvil.ty * TILE_SIZE + 12,
       16,
       infused.evolved ? def.evolvedColor : def.color,
       infused.evolved ? def.evolvedHighlight : def.highlight,
@@ -2891,8 +3602,8 @@ export class GameEngine {
     const def = GEMS[res.evolvedGem.type];
     sound.playForgeHammer();
     this.spawnBurst(
-      ANVIL_TILE.x * TILE_SIZE + 16,
-      ANVIL_TILE.y * TILE_SIZE + 12,
+      this.getActiveStationPositions().anvil.tx * TILE_SIZE + 16,
+      this.getActiveStationPositions().anvil.ty * TILE_SIZE + 12,
       24,
       def.evolvedColor,
       '#fef08a',
@@ -2917,8 +3628,8 @@ export class GameEngine {
     const def = GEMS[gem.type];
     sound.playForgeHammer();
     this.spawnBurst(
-      ANVIL_TILE.x * TILE_SIZE + 16,
-      ANVIL_TILE.y * TILE_SIZE + 12,
+      this.getActiveStationPositions().anvil.tx * TILE_SIZE + 16,
+      this.getActiveStationPositions().anvil.ty * TILE_SIZE + 12,
       24,
       def.evolvedColor,
       '#fef08a',
@@ -2947,6 +3658,7 @@ export class GameEngine {
     this.neighborSpawnTimer = 6;
     this.upgrades = DEFAULT_FORGE_UPGRADES();
     this.defeatedBossDepths = [];
+    this.defeatedBossKinds = [];
     this.cheatCodesUsed = [];
     this.spaceUnlocked = false;
     this.lastDeathWasSpace = false;
@@ -2955,11 +3667,23 @@ export class GameEngine {
     this.ownedRaces = ['human'];
     this.equippedRaces = ['human'];
     this.blueprintModalOpen = false;
+    this.pedestalModalInstanceId = null;
     this.unlockedBlueprints = [];
     this.ownedFurniture = {};
     this.placedFurniture = [];
+    this.stationPositions = {
+      anvil: { ...DEFAULT_STATION_POSITIONS.anvil },
+      furnace: { ...DEFAULT_STATION_POSITIONS.furnace },
+      raceAltar: { ...DEFAULT_STATION_POSITIONS.raceAltar },
+    };
     this.placingFurnitureId = null;
+    this.placingRotation = 0;
+    this.movingFurnitureId = null;
+    this.movingFurnitureBackup = null;
+    this.movingStationKind = null;
+    this.editFurnitureMode = false;
     this.houseSleepTimer = 0;
+    this.seatState = null;
     this.swingState = null;
     this.marshmallowModalOpen = false;
     this.poolRipples = [];
@@ -3712,9 +4436,12 @@ export class GameEngine {
       this.furnaceOpen ||
       this.gemModalOpen ||
       this.backpackOpen ||
+      this.blueprintModalOpen ||
+      this.pedestalModalInstanceId ||
       this.marshmallowModalOpen ||
+      this.seatState ||
       this.swingState ||
-      this.placingFurnitureId
+      this.isPlacingOrMovingActive()
     ) {
       return null;
     }
@@ -3740,14 +4467,35 @@ export class GameEngine {
         }
       }
 
+      const stations = this.getActiveStationPositions();
       const distAnvil = Math.hypot(
-        this.px - (ANVIL_TILE.x * TILE_SIZE + 16),
-        this.py - (ANVIL_TILE.y * TILE_SIZE + 16),
+        this.px - (stations.anvil.tx * TILE_SIZE + 16),
+        this.py - (stations.anvil.ty * TILE_SIZE + 16),
       );
       const distFurnace = Math.hypot(
-        this.px - (FURNACE_TILE.x * TILE_SIZE + 16),
-        this.py - (FURNACE_TILE.y * TILE_SIZE + 16),
+        this.px - (stations.furnace.tx * TILE_SIZE + 16),
+        this.py - (stations.furnace.ty * TILE_SIZE + 16),
       );
+      const distRace = Math.hypot(
+        this.px - (stations.raceAltar.tx * TILE_SIZE + 16),
+        this.py - (stations.raceAltar.ty * TILE_SIZE + 16),
+      );
+
+      // In Edit Mode, show Move / Pick Up prompts near furniture and stations!
+      if (this.editFurnitureMode && !this.isCoopGuest()) {
+        const nearFurn = this.findNearestPlacedFurnitureInZone('surface');
+        if (nearFurn) {
+          return {
+            id: 'garden_furniture',
+            label: `Move ${getFurnitureDef(nearFurn.id).name} · [F] Pick Up`,
+            keyHint: 'E',
+          };
+        }
+        if (distAnvil < 50) return { id: 'garden_station', label: 'Move Anvil', keyHint: 'E' };
+        if (distFurnace < 50) return { id: 'garden_station', label: 'Move Furnace', keyHint: 'E' };
+        if (distRace < 50) return { id: 'garden_station', label: 'Move Race Table', keyHint: 'E' };
+      }
+
       const distDoor = Math.hypot(this.px - COTTAGE_DOOR_POS.x, this.py - (COTTAGE_DOOR_POS.y + 32));
       if (distDoor < 48 && this.py <= 348 && distDoor <= distFurnace) {
         return {
@@ -3769,20 +4517,8 @@ export class GameEngine {
         return { id: 'forge', label: 'Forge Gear at Anvil', keyHint: 'E' };
       }
 
-      const distRace = Math.hypot(
-        this.px - (RACE_ALTAR_TILE.x * TILE_SIZE + 16),
-        this.py - (RACE_ALTAR_TILE.y * TILE_SIZE + 16),
-      );
       if (distRace < 48) {
         return { id: 'race_altar', label: 'Change / Roll Race (50 Essences)', keyHint: 'E' };
-      }
-
-      const distHearth = Math.hypot(
-        this.px - (HEARTH_TILE.x * TILE_SIZE + 16),
-        this.py - (HEARTH_TILE.y * TILE_SIZE + 16),
-      );
-      if (distHearth < 48) {
-        return { id: 'hearth', label: 'Rest & Heal at Hearth', keyHint: 'E' };
       }
 
       const distSign = Math.hypot(
@@ -3809,22 +4545,34 @@ export class GameEngine {
         };
       }
 
-
-      // Check nearby interactive placed garden furniture (Swing, Pool, Fire Pit)
-      for (const pf of this.placedFurniture) {
+      // Check nearby interactive placed garden furniture (Swing, Pool, Fire Pit, Bench, Armchair, Pedestal)
+      for (const pf of this.getActivePlacedFurniture()) {
+        if ((pf.zone ?? 'surface') !== 'surface') continue;
         const def = getFurnitureDef(pf.id);
         if (!def.functional) continue;
-        const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
-        const cy = (pf.ty + def.tileH * 0.5) * TILE_SIZE;
-        if (Math.hypot(this.px - cx, this.py - cy) < Math.max(def.tileW, def.tileH) * 24 + 22) {
+        const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+        const cx = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
+        const cy = (pf.ty + eff.tileH * 0.5) * TILE_SIZE;
+        if (Math.hypot(this.px - cx, this.py - cy) < Math.max(eff.tileW, eff.tileH) * 24 + 22) {
+          let label = def.name;
+          if (pf.id === 'garden_swing') {
+            const locked =
+              this.coopSwingRider &&
+              this.coopSwingRider.instanceId === pf.instanceId &&
+              this.coopSwingRider.peerId !== this.coopLocalId;
+            label = locked ? `Swing Occupied (${this.coopSwingRider!.peerName})` : 'Swing on Oak Swing';
+          } else if (pf.id === 'garden_pool') {
+            label = 'Splash in Garden Pool';
+          } else if (pf.id === 'cozy_campfire') {
+            label = 'Roast Marshmallow';
+          } else if (pf.id === 'gear_pedestal') {
+            label = pf.displayGear ? `Pedestal: ${pf.displayGear.name}` : 'Display Gear on Pedestal';
+          } else if (pf.id === 'stone_bench' || pf.id === 'cozy_armchair') {
+            label = `Sit on ${def.name}`;
+          }
           return {
             id: 'garden_furniture',
-            label:
-              pf.id === 'garden_swing'
-                ? 'Swing on Oak Swing'
-                : pf.id === 'garden_pool'
-                  ? 'Splash in Garden Pool'
-                  : 'Roast Marshmallow',
+            label,
             keyHint: 'E',
           };
         }
@@ -3847,6 +4595,35 @@ export class GameEngine {
     }
 
     if (this.zone === 'house') {
+      if (this.editFurnitureMode && !this.isCoopGuest()) {
+        const nearFurn = this.findNearestPlacedFurnitureInZone('house');
+        if (nearFurn) {
+          return {
+            id: 'garden_furniture',
+            label: `Move ${getFurnitureDef(nearFurn.id).name} · [F] Pick Up`,
+            keyHint: 'E',
+          };
+        }
+      }
+
+      for (const pf of this.getActivePlacedFurniture()) {
+        if ((pf.zone ?? 'surface') !== 'house') continue;
+        const def = getFurnitureDef(pf.id);
+        if (!def.functional) continue;
+        const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+        const cx = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
+        const cy = (pf.ty + eff.tileH * 0.5) * TILE_SIZE;
+        if (Math.hypot(this.px - cx, this.py - cy) < Math.max(eff.tileW, eff.tileH) * 24 + 20) {
+          const label =
+            pf.id === 'gear_pedestal'
+              ? pf.displayGear
+                ? `Pedestal: ${pf.displayGear.name}`
+                : 'Display Gear on Pedestal'
+              : `Sit on ${def.name}`;
+          return { id: 'garden_furniture', label, keyHint: 'E' };
+        }
+      }
+
       const bedCx = (HOUSE_BED_RECT.x + HOUSE_BED_RECT.w * 0.5) * TILE_SIZE;
       const bedCy = (HOUSE_BED_RECT.y + HOUSE_BED_RECT.h * 0.5) * TILE_SIZE;
       if (Math.hypot(this.px - bedCx, this.py - bedCy) < 58) {
@@ -3997,14 +4774,32 @@ export class GameEngine {
         }
       }
 
+      const stations = this.getActiveStationPositions();
       const distAnvil = Math.hypot(
-        this.px - (ANVIL_TILE.x * TILE_SIZE + 16),
-        this.py - (ANVIL_TILE.y * TILE_SIZE + 16),
+        this.px - (stations.anvil.tx * TILE_SIZE + 16),
+        this.py - (stations.anvil.ty * TILE_SIZE + 16),
       );
       const distFurnace = Math.hypot(
-        this.px - (FURNACE_TILE.x * TILE_SIZE + 16),
-        this.py - (FURNACE_TILE.y * TILE_SIZE + 16),
+        this.px - (stations.furnace.tx * TILE_SIZE + 16),
+        this.py - (stations.furnace.ty * TILE_SIZE + 16),
       );
+      const distRace = Math.hypot(
+        this.px - (stations.raceAltar.tx * TILE_SIZE + 16),
+        this.py - (stations.raceAltar.ty * TILE_SIZE + 16),
+      );
+
+      // Edit Mode lets players move nearby furniture or stations with E
+      if (this.editFurnitureMode && !this.isCoopGuest()) {
+        const nearFurn = this.findNearestPlacedFurnitureInZone('surface');
+        if (nearFurn) {
+          this.startMovingPlacedFurniture(nearFurn.instanceId);
+          return;
+        }
+        if (distAnvil < 50) { this.startMovingStation('anvil'); return; }
+        if (distFurnace < 50) { this.startMovingStation('furnace'); return; }
+        if (distRace < 50) { this.startMovingStation('raceAltar'); return; }
+      }
+
       const distDoor = Math.hypot(this.px - COTTAGE_DOOR_POS.x, this.py - (COTTAGE_DOOR_POS.y + 32));
       if (distDoor < 48 && this.py <= 348 && distDoor <= distFurnace) {
         this.enterHouse();
@@ -4019,25 +4814,8 @@ export class GameEngine {
         return;
       }
 
-      const distRace = Math.hypot(
-        this.px - (RACE_ALTAR_TILE.x * TILE_SIZE + 16),
-        this.py - (RACE_ALTAR_TILE.y * TILE_SIZE + 16),
-      );
       if (distRace < 48) {
         this.setRaceModalOpen(true);
-        return;
-      }
-
-      const distHearth = Math.hypot(
-        this.px - (HEARTH_TILE.x * TILE_SIZE + 16),
-        this.py - (HEARTH_TILE.y * TILE_SIZE + 16),
-      );
-      if (distHearth < 48) {
-        this.hp = this.maxHp;
-        sound.playHeal();
-        this.spawnBurst(this.px, this.py, 10, '#4ade80', '#fde047');
-        this.showToast('Restored full HP at the Hearth');
-        this.hudDirty = true;
         return;
       }
 
@@ -4082,19 +4860,28 @@ export class GameEngine {
         return;
       }
 
-
-      for (const pf of this.placedFurniture) {
+      for (const pf of this.getActivePlacedFurniture()) {
+        if ((pf.zone ?? 'surface') !== 'surface') continue;
         const def = getFurnitureDef(pf.id);
         if (!def.functional) continue;
-        const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
-        const cy = (pf.ty + def.tileH * 0.5) * TILE_SIZE;
-        if (Math.hypot(this.px - cx, this.py - cy) < Math.max(def.tileW, def.tileH) * 24 + 22) {
+        const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+        const cx = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
+        const cy = (pf.ty + eff.tileH * 0.5) * TILE_SIZE;
+        if (Math.hypot(this.px - cx, this.py - cy) < Math.max(eff.tileW, eff.tileH) * 24 + 22) {
           if (pf.id === 'garden_swing') {
             this.startSwinging(pf.instanceId);
             return;
           }
           if (pf.id === 'cozy_campfire') {
-            this.setMarshmallowModalOpen(true);
+            this.setMarshmallowModalOpen(true, pf.instanceId);
+            return;
+          }
+          if (pf.id === 'gear_pedestal') {
+            this.setPedestalModalInstanceId(pf.instanceId);
+            return;
+          }
+          if (pf.id === 'stone_bench' || pf.id === 'cozy_armchair') {
+            this.sitOnSeat(pf);
             return;
           }
           // Garden Pool splash burst + extra ripples!
@@ -4133,6 +4920,33 @@ export class GameEngine {
         }
       }
     } else if (this.zone === 'house') {
+      if (this.editFurnitureMode && !this.isCoopGuest()) {
+        const nearFurn = this.findNearestPlacedFurnitureInZone('house');
+        if (nearFurn) {
+          this.startMovingPlacedFurniture(nearFurn.instanceId);
+          return;
+        }
+      }
+
+      for (const pf of this.getActivePlacedFurniture()) {
+        if ((pf.zone ?? 'surface') !== 'house') continue;
+        const def = getFurnitureDef(pf.id);
+        if (!def.functional) continue;
+        const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+        const cx = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
+        const cy = (pf.ty + eff.tileH * 0.5) * TILE_SIZE;
+        if (Math.hypot(this.px - cx, this.py - cy) < Math.max(eff.tileW, eff.tileH) * 24 + 20) {
+          if (pf.id === 'gear_pedestal') {
+            this.setPedestalModalInstanceId(pf.instanceId);
+            return;
+          }
+          if (pf.id === 'stone_bench' || pf.id === 'cozy_armchair') {
+            this.sitOnSeat(pf);
+            return;
+          }
+        }
+      }
+
       const bedCx = (HOUSE_BED_RECT.x + HOUSE_BED_RECT.w * 0.5) * TILE_SIZE;
       const bedCy = (HOUSE_BED_RECT.y + HOUSE_BED_RECT.h * 0.5) * TILE_SIZE;
       if (Math.hypot(this.px - bedCx, this.py - bedCy) < 58) {
@@ -4284,9 +5098,10 @@ export class GameEngine {
 
     // Ambient embers & garden fireflies even on title screen!
     if (this.zone === 'surface' && Math.random() < dt * 10) {
+      const fPos = this.getActiveStationPositions().furnace;
       this.spawnEmber(
-        FURNACE_TILE.x * TILE_SIZE + 12 + Math.random() * 8,
-        FURNACE_TILE.y * TILE_SIZE + 10,
+        fPos.tx * TILE_SIZE + 12 + Math.random() * 8,
+        fPos.ty * TILE_SIZE + 10,
       );
     }
     if (this.zone === 'surface' && Math.random() < dt * 4) {
@@ -4342,7 +5157,13 @@ export class GameEngine {
       }
     }
     if (this.zone === 'surface') {
-      const inPool = getPoolContainingPoint(this.px, this.py, this.placedFurniture, TILE_SIZE);
+      const inPool = getPoolContainingPoint(
+        this.px,
+        this.py,
+        this.getActivePlacedFurniture(),
+        TILE_SIZE,
+        'surface',
+      );
       if (inPool) {
         const moving = Math.hypot(this.pvx, this.pvy) > 12;
         this.poolRippleSpawnTimer -= dt;
@@ -4364,15 +5185,22 @@ export class GameEngine {
       }
     }
 
+    // Freeze player neatly while sitting on a bench or armchair
+    if (this.seatState) {
+      this.px = this.seatState.x;
+      this.py = this.seatState.y;
+      return;
+    }
+
     // Live pendulum physics while sitting on the 3x2 Oak Garden Swing
     if (this.swingState) {
       const res = stepSwingPhysics(this.swingState, dt);
       this.swingState = res.next;
       if (res.completedLoop) {
-        const pf = this.placedFurniture.find((p) => p.instanceId === this.swingState?.instanceId);
+        const pf = this.getActivePlacedFurniture().find((p) => p.instanceId === this.swingState?.instanceId);
         if (pf) {
-          const def = getFurnitureDef('garden_swing');
-          const cx = (pf.tx + def.tileW * 0.5) * TILE_SIZE;
+          const eff = getEffectiveFurnitureSize('garden_swing', pf.rotation ?? 0);
+          const cx = (pf.tx + eff.tileW * 0.5) * TILE_SIZE;
           const cy = pf.ty * TILE_SIZE + 10;
           this.spawnBurst(cx, cy, 18, '#fde047', '#38bdf8');
         }
@@ -4380,7 +5208,17 @@ export class GameEngine {
         this.showToast(`WHOA! FULL 360° LOOP ×${this.swingState.fullLoops}!`);
         this.hudDirty = true;
       }
-      // Periodically sync HUD speed gauge smoothly
+      if (this.coopTeamSize > 1 && Math.random() < dt * 8) {
+        const localName = this.coopMembers.find((m) => m.id === this.coopLocalId)?.name || 'Player';
+        this.coopCallbacks?.onSwingState?.({
+          instanceId: this.swingState.instanceId,
+          peerId: this.coopLocalId,
+          peerName: localName,
+          angle: this.swingState.angle,
+          omega: this.swingState.omega,
+          fullLoops: this.swingState.fullLoops,
+        });
+      }
       if (Math.random() < dt * 10) {
         this.hudDirty = true;
       }
@@ -5744,6 +6582,12 @@ export class GameEngine {
       const inSpace = this.zone === 'space' || this.zone === 'spaceship';
       const firstKill = !inSpace && !this.defeatedBossDepths.includes(this.depth);
       const gemChance = inSpace ? 1.0 : getBossGemDropChance(this.depth, this.defeatedBossDepths);
+      const isNewKind = !this.defeatedBossKinds.includes(enemy.kind);
+      if (isNewKind) {
+        this.defeatedBossKinds = [...this.defeatedBossKinds, enemy.kind];
+        this.showToast(`Unlocked ${enemy.name} Trophy Statue Blueprint!`);
+        this.saveToStorage();
+      }
       if (firstKill) {
         this.defeatedBossDepths = [...this.defeatedBossDepths, this.depth];
         this.saveToStorage();
@@ -6709,9 +7553,10 @@ export class GameEngine {
     if (tx < 0 || ty < 0 || tx >= SURFACE_WIDTH || ty >= SURFACE_HEIGHT) return true;
     const t = this.surfaceTiles[ty * SURFACE_WIDTH + tx];
     if (t === 3 || t === 4 || t === 5) return true;
-    if (tx === ANVIL_TILE.x && ty === ANVIL_TILE.y) return true;
-    if (tx === FURNACE_TILE.x && ty === FURNACE_TILE.y) return true;
-    if (tx === RACE_ALTAR_TILE.x && ty === RACE_ALTAR_TILE.y) return true;
+    const pos = this.getActiveStationPositions();
+    if (tx === pos.anvil.tx && ty === pos.anvil.ty) return true;
+    if (tx === pos.furnace.tx && ty === pos.furnace.ty) return true;
+    if (tx === pos.raceAltar.tx && ty === pos.raceAltar.ty) return true;
     if (tx === SIGNPOST_TILE.x && ty === SIGNPOST_TILE.y) return true;
     return false;
   }
@@ -6724,9 +7569,10 @@ export class GameEngine {
     }
     const t = this.surfaceTiles[ty * SURFACE_WIDTH + tx];
     if (t === 3 || t === 4 || t === 5) return true;
-    if (tx === ANVIL_TILE.x && ty === ANVIL_TILE.y) return true;
-    if (tx === FURNACE_TILE.x && ty === FURNACE_TILE.y) return true;
-    if (tx === RACE_ALTAR_TILE.x && ty === RACE_ALTAR_TILE.y) return true;
+    const pos = this.getActiveStationPositions();
+    if (tx === pos.anvil.tx && ty === pos.anvil.ty) return true;
+    if (tx === pos.furnace.tx && ty === pos.furnace.ty) return true;
+    if (tx === pos.raceAltar.tx && ty === pos.raceAltar.ty) return true;
     if (tx === SIGNPOST_TILE.x && ty === SIGNPOST_TILE.y) return true;
     return false;
   }
@@ -6737,39 +7583,29 @@ export class GameEngine {
     }
     if (this.zone === 'house') {
       if (tx < 1 || tx >= HOUSE_WIDTH - 1 || ty < 2 || ty >= HOUSE_HEIGHT - 1) {
-        // Allow stepping onto exit door mat tiles
         if (HOUSE_EXIT_TILES.some((e) => e.x === tx && e.y === ty)) return false;
         return true;
       }
-      // Solid bed, blueprint table, decor table & chairs
-      if (
-        tx >= HOUSE_BED_RECT.x &&
-        tx < HOUSE_BED_RECT.x + HOUSE_BED_RECT.w &&
-        ty >= HOUSE_BED_RECT.y &&
-        ty < HOUSE_BED_RECT.y + HOUSE_BED_RECT.h
-      ) return true;
-      if (
-        tx >= HOUSE_BLUEPRINT_RECT.x &&
-        tx < HOUSE_BLUEPRINT_RECT.x + HOUSE_BLUEPRINT_RECT.w &&
-        ty >= HOUSE_BLUEPRINT_RECT.y &&
-        ty < HOUSE_BLUEPRINT_RECT.y + HOUSE_BLUEPRINT_RECT.h
-      ) return true;
-      if (
-        tx >= HOUSE_TABLE_RECT.x &&
-        tx < HOUSE_TABLE_RECT.x + HOUSE_TABLE_RECT.w &&
-        ty >= HOUSE_TABLE_RECT.y &&
-        ty < HOUSE_TABLE_RECT.y + HOUSE_TABLE_RECT.h
-      ) return true;
-      if (tx === HOUSE_CHAIR_LEFT.x && ty === HOUSE_CHAIR_LEFT.y) return true;
-      if (tx === HOUSE_CHAIR_RIGHT.x && ty === HOUSE_CHAIR_RIGHT.y) return true;
+      if (this.isHouseTileBlockedForFurniture(tx, ty)) return true;
+      for (const pf of this.getActivePlacedFurniture()) {
+        if ((pf.zone ?? 'surface') !== 'house') continue;
+        const def = getFurnitureDef(pf.id);
+        if (def.walkable) continue;
+        const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+        if (tx >= pf.tx && tx < pf.tx + eff.tileW && ty >= pf.ty && ty < pf.ty + eff.tileH) {
+          return true;
+        }
+      }
       return false;
     }
     if (this.zone === 'surface') {
       if (this.isBaseSurfaceTileBlocked(tx, ty)) return true;
-      for (const pf of this.placedFurniture) {
+      for (const pf of this.getActivePlacedFurniture()) {
+        if ((pf.zone ?? 'surface') !== 'surface') continue;
         const def = getFurnitureDef(pf.id);
         if (def.walkable) continue;
-        if (tx >= pf.tx && tx < pf.tx + def.tileW && ty >= pf.ty && ty < pf.ty + def.tileH) {
+        const eff = getEffectiveFurnitureSize(pf.id, pf.rotation ?? 0);
+        if (tx >= pf.tx && tx < pf.tx + eff.tileW && ty >= pf.ty && ty < pf.ty + eff.tileH) {
           return true;
         }
       }
@@ -6975,6 +7811,7 @@ export class GameEngine {
       this.renderSurface(ctx);
     } else if (this.zone === 'house') {
       renderHouseInterior(ctx, this.elapsed, this.houseSleepTimer > 0, Boolean(this.settings.santaTheme));
+      this.renderZoneFurniture(ctx, 'house');
     } else if (this.zone === 'space') {
       this.renderSpace(ctx);
     } else if (this.zone === 'spaceship') {
@@ -6990,7 +7827,7 @@ export class GameEngine {
 
     // Draw player (tucked into bed when napping, or rotating on the swing seat when riding!)
     if (this.swingState && this.zone === 'surface') {
-      const pf = this.placedFurniture.find((p) => p.instanceId === this.swingState?.instanceId);
+      const pf = this.getActivePlacedFurniture().find((p) => p.instanceId === this.swingState?.instanceId);
       if (pf) {
         const riderSprite = getPlayerSprite(0, this.armor.color, this.armor.accentColor);
         drawActiveSwingRider(
@@ -7004,6 +7841,33 @@ export class GameEngine {
       }
     } else if (!(this.zone === 'house' && this.houseSleepTimer > 0)) {
       this.renderPlayer(ctx);
+    }
+
+    // Also render a teammate swinging on the host's garden swing!
+    if (
+      this.zone === 'surface' &&
+      this.coopSwingRider &&
+      this.coopSwingRider.peerId !== this.coopLocalId
+    ) {
+      const pf = this.getActivePlacedFurniture().find(
+        (p) => p.instanceId === this.coopSwingRider?.instanceId,
+      );
+      if (pf) {
+        const remotePeer = this.remotePeers.get(this.coopSwingRider.peerId);
+        const riderSprite = getPlayerSprite(
+          0,
+          remotePeer?.armorColor ?? '#38bdf8',
+          remotePeer?.armorAccent ?? '#e0f2fe',
+        );
+        drawActiveSwingRider(
+          ctx,
+          pf.tx * TILE_SIZE,
+          pf.ty * TILE_SIZE,
+          this.coopSwingRider.angle,
+          riderSprite,
+          this.coopSwingRider.omega,
+        );
+      }
     }
 
     // Draw combat projectiles & FX across ALL zones (fixes invisible star fragments in caves
@@ -7207,18 +8071,8 @@ export class GameEngine {
         }
       }
 
-      // Anvil & Hearth Bench
-      mctx.drawImage(
-        getAnvilSprite(),
-        ANVIL_TILE.x * TILE_SIZE,
-        ANVIL_TILE.y * TILE_SIZE,
-        TILE_SIZE,
-        TILE_SIZE,
-      );
-      mctx.fillStyle = '#6b4226';
-      mctx.fillRect(HEARTH_TILE.x * TILE_SIZE + 4, HEARTH_TILE.y * TILE_SIZE + 10, 24, 14);
-      mctx.fillStyle = '#4ade80';
-      mctx.fillRect(HEARTH_TILE.x * TILE_SIZE + 13, HEARTH_TILE.y * TILE_SIZE + 4, 6, 6);
+      // Anvil, Furnace, Race Table are rendered dynamically in renderSurface() so they can be moved!
+      // Hearth bench removed per player request (returning home already heals to full).
 
       // Secret Cave Entrance Archway
       const cmx = CAVE_MOUTH_TILE.x * TILE_SIZE;
@@ -7274,13 +8128,9 @@ export class GameEngine {
         }
       }
 
-      // Labels
+      // Static cave label (Anvil/Furnace/Race Table labels are rendered dynamically!)
       mctx.font = 'bold 7px Silkscreen, monospace';
       mctx.textAlign = 'center';
-      mctx.fillStyle = santa ? '#dc2626' : '#fdba74';
-      mctx.fillText('FURNACE', FURNACE_TILE.x * TILE_SIZE + 16, FURNACE_TILE.y * TILE_SIZE - 2);
-      mctx.fillStyle = santa ? '#0f172a' : '#fef3c7';
-      mctx.fillText('ANVIL', ANVIL_TILE.x * TILE_SIZE + 16, ANVIL_TILE.y * TILE_SIZE - 2);
       mctx.fillStyle = santa ? '#1e3a8a' : '#bae6fd';
       mctx.fillText('SECRET CAVE', CAVE_MOUTH_TILE.x * TILE_SIZE + 16, CAVE_MOUTH_TILE.y * TILE_SIZE - 24);
     } else if (this.caveGrid) {
@@ -7335,6 +8185,111 @@ export class GameEngine {
     }
   }
 
+  private renderZoneFurniture(ctx: CanvasRenderingContext2D, zone: FurnitureZone): void {
+    const activePlaced = this.getActivePlacedFurniture();
+    // Draw walkable carpets & pools underneath solid furniture/statues/pedestals
+    const zoneItems = activePlaced.filter((pf) => (pf.zone ?? 'surface') === zone);
+    zoneItems.sort((a, b) => {
+      const aWalk = a.id === 'woven_carpet' ? 0 : a.id === 'garden_pool' ? 1 : 2;
+      const bWalk = b.id === 'woven_carpet' ? 0 : b.id === 'garden_pool' ? 1 : 2;
+      if (aWalk !== bWalk) return aWalk - bWalk;
+      return a.ty - b.ty;
+    });
+
+    const nearEdit =
+      this.editFurnitureMode && !this.isCoopGuest()
+        ? this.findNearestPlacedFurnitureInZone(zone)
+        : null;
+
+    for (const pf of zoneItems) {
+      if (this.movingFurnitureId === pf.instanceId) continue;
+      const isSwingActive =
+        pf.id === 'garden_swing' &&
+        (this.swingState?.instanceId === pf.instanceId ||
+          this.coopSwingRider?.instanceId === pf.instanceId);
+      const isActive =
+        pf.id === 'garden_swing'
+          ? isSwingActive
+          : this.activeFurnitureInstanceId === pf.instanceId && this.activeFurnitureTimer > 0;
+      const poolConnections =
+        pf.id === 'garden_pool' ? getPoolConnections(pf, activePlaced) : undefined;
+      const roasters =
+        pf.id === 'cozy_campfire' ? this.getCampfireRoasterVisuals(pf.instanceId) : undefined;
+
+      drawGardenFurniture(
+        ctx,
+        pf.id,
+        pf.tx * TILE_SIZE,
+        pf.ty * TILE_SIZE,
+        this.elapsed,
+        isActive,
+        1,
+        {
+          rotation: pf.rotation ?? 0,
+          poolConnections,
+          displayGear: pf.displayGear,
+          roasters,
+          highlight: nearEdit?.instanceId === pf.instanceId,
+        },
+      );
+      if (pf.id === 'garden_pool' && this.poolRipples.length > 0) {
+        const waterRect = getPoolWaterRect(
+          pf.tx,
+          pf.ty,
+          TILE_SIZE,
+          pf.rotation ?? 0,
+          poolConnections,
+        );
+        drawPoolRipplesClipped(ctx, waterRect, this.poolRipples);
+      }
+    }
+
+    // Live ghost preview when placing or moving furniture in this zone
+    if (this.placingFurnitureId && this.zone === zone) {
+      const target = this.getCurrentPlacementTile(this.placingFurnitureId);
+      if (target) {
+        const { tx, ty } = target;
+        const eff = getEffectiveFurnitureSize(this.placingFurnitureId, this.placingRotation);
+        const isBlocked =
+          zone === 'house'
+            ? (x: number, y: number) => this.isHouseTileBlockedForFurniture(x, y)
+            : (x: number, y: number) => this.isSurfaceTileBlockedForFurniture(x, y);
+        const valid = canPlaceFurnitureAt(
+          this.placingFurnitureId,
+          tx,
+          ty,
+          this.placedFurniture,
+          isBlocked,
+          {
+            zone,
+            rotation: this.placingRotation,
+            ignoreInstanceId: this.movingFurnitureId ?? undefined,
+          },
+        );
+        ctx.save();
+        ctx.fillStyle = valid ? 'rgba(74, 222, 128, 0.28)' : 'rgba(248, 113, 113, 0.34)';
+        ctx.strokeStyle = valid ? '#4ade80' : '#f87171';
+        ctx.lineWidth = 2;
+        ctx.fillRect(tx * TILE_SIZE, ty * TILE_SIZE, eff.tileW * TILE_SIZE, eff.tileH * TILE_SIZE);
+        ctx.strokeRect(tx * TILE_SIZE, ty * TILE_SIZE, eff.tileW * TILE_SIZE, eff.tileH * TILE_SIZE);
+        ctx.restore();
+        drawGardenFurniture(
+          ctx,
+          this.placingFurnitureId,
+          tx * TILE_SIZE,
+          ty * TILE_SIZE,
+          this.elapsed,
+          false,
+          0.72,
+          {
+            rotation: this.placingRotation,
+            displayGear: this.movingFurnitureBackup?.displayGear,
+          },
+        );
+      }
+    }
+  }
+
   private renderSurface(ctx: CanvasRenderingContext2D): void {
     if (this.mapCacheDirty) {
       this.rebuildMapCache();
@@ -7351,57 +8306,8 @@ export class GameEngine {
     ctx.fillStyle = '#fef3c7';
     ctx.fillText('HOME', COTTAGE_DOOR_POS.x, COTTAGE_DOOR_POS.y - 58);
 
-    // Placed garden furniture (decor & interactive swing / pool / fire pit)
-    for (const pf of this.placedFurniture) {
-      const isActive =
-        pf.id === 'garden_swing'
-          ? this.swingState?.instanceId === pf.instanceId
-          : this.activeFurnitureInstanceId === pf.instanceId && this.activeFurnitureTimer > 0;
-      drawGardenFurniture(
-        ctx,
-        pf.id,
-        pf.tx * TILE_SIZE,
-        pf.ty * TILE_SIZE,
-        this.elapsed,
-        isActive,
-      );
-      if (pf.id === 'garden_pool' && this.poolRipples.length > 0) {
-        const waterRect = getPoolWaterRect(pf.tx, pf.ty, TILE_SIZE);
-        drawPoolRipplesClipped(ctx, waterRect, this.poolRipples);
-      }
-    }
-
-    // Live ghost preview when placing built furniture in the garden
-    if (this.placingFurnitureId) {
-      const def = getFurnitureDef(this.placingFurnitureId);
-      const target = this.getCurrentPlacementTile(this.placingFurnitureId);
-      if (target) {
-        const { tx, ty } = target;
-        const valid = canPlaceFurnitureAt(
-          this.placingFurnitureId,
-          tx,
-          ty,
-          this.placedFurniture,
-          (x, y) => this.isSurfaceTileBlockedForFurniture(x, y),
-        );
-        ctx.save();
-        ctx.fillStyle = valid ? 'rgba(74, 222, 128, 0.28)' : 'rgba(248, 113, 113, 0.34)';
-        ctx.strokeStyle = valid ? '#4ade80' : '#f87171';
-        ctx.lineWidth = 2;
-        ctx.fillRect(tx * TILE_SIZE, ty * TILE_SIZE, def.tileW * TILE_SIZE, def.tileH * TILE_SIZE);
-        ctx.strokeRect(tx * TILE_SIZE, ty * TILE_SIZE, def.tileW * TILE_SIZE, def.tileH * TILE_SIZE);
-        ctx.restore();
-        drawGardenFurniture(
-          ctx,
-          this.placingFurnitureId,
-          tx * TILE_SIZE,
-          ty * TILE_SIZE,
-          this.elapsed,
-          false,
-          0.72,
-        );
-      }
-    }
+    // Placed garden furniture (connected pools, pedestals, statues, swing, campfire, benches, carpets...)
+    this.renderZoneFurniture(ctx, 'surface');
 
     // Swirling Chimney Space Portal when holding a Cosmic/Celestial weapon AND after defeating the Depth 30 Duck Boss!
     if (canOpenSpacePortal(this.weapon, this.defeatedBossDepths)) {
@@ -7432,29 +8338,33 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // Animated Forge Furnace & Depth Signpost
+    const stations = this.getActiveStationPositions();
+    const santa = Boolean(this.settings.santaTheme);
+
+    // Dynamic Moveable Anvil
+    const anx = stations.anvil.tx * TILE_SIZE;
+    const any = stations.anvil.ty * TILE_SIZE;
+    ctx.drawImage(getAnvilSprite(), anx, any, TILE_SIZE, TILE_SIZE);
+    ctx.font = 'bold 7px Silkscreen, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = santa ? '#0f172a' : '#fef3c7';
+    ctx.fillText('ANVIL', anx + 16, any - 2);
+
+    // Dynamic Moveable Animated Forge Furnace
+    const fnx = stations.furnace.tx * TILE_SIZE;
+    const fny = stations.furnace.ty * TILE_SIZE;
     const furnaceFrame: 0 | 1 = Math.floor(this.elapsed * 6) % 2 === 0 ? 0 : 1;
-    ctx.drawImage(
-      getFurnaceSprite(furnaceFrame),
-      FURNACE_TILE.x * TILE_SIZE,
-      FURNACE_TILE.y * TILE_SIZE,
-      TILE_SIZE,
-      TILE_SIZE,
-    );
+    ctx.drawImage(getFurnaceSprite(furnaceFrame), fnx, fny, TILE_SIZE, TILE_SIZE);
     ctx.fillStyle = 'rgba(249, 115, 22, 0.22)';
     ctx.beginPath();
-    ctx.arc(
-      FURNACE_TILE.x * TILE_SIZE + 16,
-      FURNACE_TILE.y * TILE_SIZE + 18,
-      36 + Math.sin(this.elapsed * 8) * 3,
-      0,
-      Math.PI * 2,
-    );
+    ctx.arc(fnx + 16, fny + 18, 36 + Math.sin(this.elapsed * 8) * 3, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillStyle = santa ? '#dc2626' : '#fdba74';
+    ctx.fillText('FURNACE', fnx + 16, fny - 2);
 
-    // Glowing Race Altar Shrine on the courtyard (change / roll races for 50 essences!)
-    const rax = RACE_ALTAR_TILE.x * TILE_SIZE;
-    const ray = RACE_ALTAR_TILE.y * TILE_SIZE;
+    // Dynamic Moveable Glowing Race Altar Shrine
+    const rax = stations.raceAltar.tx * TILE_SIZE;
+    const ray = stations.raceAltar.ty * TILE_SIZE;
     const rPulse = 0.8 + Math.sin(this.elapsed * 4.5) * 0.2;
     const rGlow = ctx.createRadialGradient(rax + 16, ray + 14, 2, rax + 16, ray + 14, 28 * rPulse);
     rGlow.addColorStop(0, 'rgba(244, 63, 94, 0.45)');
@@ -7464,7 +8374,6 @@ export class GameEngine {
     ctx.beginPath();
     ctx.arc(rax + 16, ray + 14, 28 * rPulse, 0, Math.PI * 2);
     ctx.fill();
-    // Stone pedestal & floating crystal
     ctx.fillStyle = '#1e1b2e';
     ctx.fillRect(rax + 5, ray + 14, 22, 14);
     ctx.fillStyle = '#6d28d9';
@@ -7486,6 +8395,19 @@ export class GameEngine {
     ctx.textAlign = 'center';
     ctx.fillStyle = '#fecdd3';
     ctx.fillText('RACES', rax + 16, ray - 2);
+
+    // Ghost outline when moving a station (Anvil / Furnace / Race Table)
+    if (this.movingStationKind) {
+      const target = this.getCurrentStationPlacementTile();
+      const valid = this.canMoveStationTo(this.movingStationKind, target.tx, target.ty);
+      ctx.save();
+      ctx.fillStyle = valid ? 'rgba(56, 189, 248, 0.3)' : 'rgba(248, 113, 113, 0.35)';
+      ctx.strokeStyle = valid ? '#38bdf8' : '#f87171';
+      ctx.lineWidth = 2;
+      ctx.fillRect(target.tx * TILE_SIZE, target.ty * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+      ctx.strokeRect(target.tx * TILE_SIZE, target.ty * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+      ctx.restore();
+    }
 
     // Depth Signpost near Cave
     ctx.fillStyle = '#5c3a21';
@@ -7561,7 +8483,6 @@ export class GameEngine {
     const fenceX = 15 * TILE_SIZE;
     const fenceY = 7 * TILE_SIZE + 8;
     const fenceW = 7 * TILE_SIZE;
-    const santa = Boolean(this.settings.santaTheme);
     const fenceRailCol = santa ? '#92613a' : '#7c4d2b';
     const fencePostCol = santa ? '#6b4226' : '#5c3a21';
     // Render peeking neighbor right behind the fence rail!
@@ -8532,7 +9453,13 @@ export class GameEngine {
 
     const poolHit =
       this.zone === 'surface'
-        ? getPoolContainingPoint(this.px, this.py, this.placedFurniture, TILE_SIZE)
+        ? getPoolContainingPoint(
+            this.px,
+            this.py,
+            this.getActivePlacedFurniture(),
+            TILE_SIZE,
+            'surface',
+          )
         : null;
 
     // Shadow (softened underwater when submerged in pool!)
@@ -9280,15 +10207,39 @@ export class GameEngine {
       blueprintModalOpen: this.blueprintModalOpen,
       unlockedBlueprints: [...this.unlockedBlueprints],
       ownedFurniture: { ...this.ownedFurniture } as Record<string, number>,
-      placedFurniture: [...this.placedFurniture],
+      placedFurniture: [...this.getActivePlacedFurniture()],
       placingFurnitureId: this.placingFurnitureId,
+      placingRotation: this.placingRotation,
+      movingFurnitureId: this.movingFurnitureId,
+      movingStationKind: this.movingStationKind,
+      stationPositions: {
+        anvil: { ...this.getActiveStationPositions().anvil },
+        furnace: { ...this.getActiveStationPositions().furnace },
+        raceAltar: { ...this.getActiveStationPositions().raceAltar },
+      },
+      editFurnitureMode: this.editFurnitureMode,
+      furnitureSidebarOpen: this.furnitureSidebarOpen,
+      pedestalModalInstanceId: this.pedestalModalInstanceId,
+      defeatedBossKinds: this.getAllDefeatedBossKinds(),
       houseSleeping: this.houseSleepTimer > 0,
+      seatActive: Boolean(this.seatState),
       swingActive: Boolean(this.swingState),
       swingLoops: this.swingState?.fullLoops ?? 0,
       swingSpeedPct: this.swingState
         ? Math.min(100, Math.round((Math.abs(this.swingState.omega) / 10.5) * 100))
         : 0,
+      swingLockedByName:
+        this.coopSwingRider && this.coopSwingRider.peerId !== this.coopLocalId
+          ? this.coopSwingRider.peerName
+          : null,
       marshmallowModalOpen: this.marshmallowModalOpen,
+      roastingPeers: Array.from(this.coopRoastingPeers.values()).map((r) => ({
+        peerId: r.peerId,
+        peerName: r.peerName,
+        distance: r.distance,
+        roast: r.roast,
+        finished: r.finished,
+      })),
       settingsOpen: this.settingsOpen,
       settings: { ...this.settings },
       muted: sound.muted,
@@ -9394,6 +10345,7 @@ export class GameEngine {
       landedCosmicPickups: [...this.landedCosmicPickups],
       upgrades: { ...this.upgrades },
       defeatedBossDepths: [...this.defeatedBossDepths],
+      defeatedBossKinds: this.getAllDefeatedBossKinds(),
       activeNeighbor: this.activeNeighbor ? { ...this.activeNeighbor } : null,
       cheatCodesUsed: [...this.cheatCodesUsed],
       spaceUnlocked: this.spaceUnlocked,
@@ -9405,6 +10357,11 @@ export class GameEngine {
       unlockedBlueprints: [...this.unlockedBlueprints],
       ownedFurniture: { ...this.ownedFurniture },
       placedFurniture: [...this.placedFurniture],
+      stationPositions: {
+        anvil: { ...this.stationPositions.anvil },
+        furnace: { ...this.stationPositions.furnace },
+        raceAltar: { ...this.stationPositions.raceAltar },
+      },
       weapon: { ...this.weapon },
       pickaxe: { ...this.pickaxe },
       armor: { ...this.armor },
@@ -9511,6 +10468,10 @@ export class GameEngine {
     this.unlockedBlueprints = houseState.unlockedBlueprints;
     this.ownedFurniture = houseState.ownedFurniture;
     this.placedFurniture = houseState.placedFurniture;
+    this.stationPositions = houseState.stationPositions;
+    this.defeatedBossKinds = Array.from(
+      new Set([...getBossKindsFromDepths(this.defeatedBossDepths), ...houseState.defeatedBossKinds]),
+    );
     if (Array.isArray(parsed.gems)) {
       this.gems = parsed.gems
         .filter(

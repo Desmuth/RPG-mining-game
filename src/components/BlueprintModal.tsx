@@ -1,10 +1,11 @@
 import React from 'react';
-import { Check, Coins, Lock, Sparkles, Trash2, X } from 'lucide-react';
+import { Check, Coins, Lock, Move, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import { ORES } from '../game/data';
 import {
   FURNITURE_CATALOG,
   canBuildFurniture,
   canUnlockBlueprint,
+  countTotalFurnitureOwnedAndPlaced,
   getFurnitureDef,
   type FurnitureId,
 } from '../game/houseLogic';
@@ -16,6 +17,7 @@ interface BlueprintModalProps {
   onBuild: (id: FurnitureId) => void;
   onStartPlace: (id: FurnitureId) => void;
   onPickUpPlaced: (instanceId: string) => void;
+  onEditFurniture: () => void;
   onClose: () => void;
 }
 
@@ -25,11 +27,15 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
   onBuild,
   onStartPlace,
   onPickUpPlaced,
+  onEditFurniture,
   onClose,
 }) => {
   const unlockedIds = (hud.unlockedBlueprints ?? []) as FurnitureId[];
   const ownedCounts = (hud.ownedFurniture ?? {}) as Partial<Record<FurnitureId, number>>;
-  const placedList = hud.placedFurniture ?? [];
+  const placedList = (hud.placedFurniture ?? []) as Array<
+    Omit<NonNullable<HudSnapshot['placedFurniture']>[number], 'id'> & { id: FurnitureId }
+  >;
+  const defeatedBossKinds = hud.defeatedBossKinds ?? [];
 
   return (
     <div
@@ -41,20 +47,29 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
     >
       <div className="hearth-panel w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b-2 border-[#4d3f39] bg-[#161a24]">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b-2 border-[#4d3f39] bg-[#161a24]">
           <div>
             <h2 className="font-pixel text-base sm:text-lg text-[#7dd3fc]">
               Blueprint Drafting Table
             </h2>
             <p className="text-xs text-[#b9afa5] mt-0.5">
-              Unlock blueprints with gold &amp; ores, build them with gold, and decorate your garden!
+              Unlock blueprints with gold &amp; ores, build them with gold, and decorate your cottage or garden!
             </p>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <div className="hearth-slot px-3 py-1.5 flex items-center gap-1.5 text-xs font-mono-num text-[#fde047]">
               <Coins className="w-4 h-4" />
               <span>{hud.gold.toLocaleString()}G</span>
             </div>
+            <button
+              type="button"
+              data-testid="edit-furniture-btn"
+              onClick={onEditFurniture}
+              className="px-3 py-2 text-xs font-pixel bg-[#14532d]/80 hover:bg-[#166534] border-2 border-[#4ade80] text-[#bbf7d0] cursor-pointer flex items-center gap-1.5"
+            >
+              <Move className="w-3.5 h-3.5" />
+              <span>Edit Furniture</span>
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -73,9 +88,31 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
             {FURNITURE_CATALOG.map((def) => {
               const unlocked = unlockedIds.includes(def.id);
               const owned = ownedCounts[def.id] ?? 0;
-              const unlockCheck = canUnlockBlueprint(def.id, unlockedIds, hud.gold, hud.stash);
-              const buildCheck = canBuildFurniture(def.id, unlockedIds, hud.gold);
+              const totalBuilt = countTotalFurnitureOwnedAndPlaced(def.id, ownedCounts, placedList);
+              const atCap = Boolean(def.maxOwned && totalBuilt >= def.maxOwned);
+              const bossDefeated =
+                !def.requiresBossKind || defeatedBossKinds.includes(def.requiresBossKind);
+              const unlockCheck = canUnlockBlueprint(
+                def.id,
+                unlockedIds,
+                hud.gold,
+                hud.stash,
+                defeatedBossKinds,
+              );
+              const buildCheck = canBuildFurniture(
+                def.id,
+                unlockedIds,
+                hud.gold,
+                ownedCounts,
+                placedList,
+              );
               const oreEntries = Object.entries(def.unlockOres) as Array<[OreId, number]>;
+              const scopeLabel =
+                def.scope === 'garden'
+                  ? 'Garden'
+                  : def.scope === 'house'
+                    ? 'Cottage'
+                    : 'Indoor/Outdoor';
 
               return (
                 <div
@@ -113,6 +150,23 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
                             Decor
                           </span>
                         )}
+                        <span
+                          className={`text-[9px] font-pixel uppercase px-1.5 py-0.5 border ${
+                            def.scope === 'garden'
+                              ? 'border-[#34d399]/60 bg-[#064e3b]/50 text-[#a7f3d0]'
+                              : def.scope === 'house'
+                                ? 'border-[#fbbf24]/60 bg-[#78350f]/50 text-[#fde68a]'
+                                : 'border-[#38bdf8]/50 bg-[#0c4a6e]/40 text-[#bae6fd]'
+                          }`}
+                        >
+                          {scopeLabel}
+                        </span>
+                        {def.statueBonusLabel && (
+                          <span className="text-[9px] font-pixel uppercase px-1.5 py-0.5 border border-[#fde047]/70 bg-[#713f12]/60 text-[#fef08a] flex items-center gap-0.5">
+                            <Trophy className="w-2.5 h-2.5" />
+                            <span>{def.statueBonusLabel}</span>
+                          </span>
+                        )}
                       </div>
                       <p className="text-[11px] text-[#b9afa5] mt-1 leading-snug">
                         {def.description}
@@ -120,6 +174,22 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
 
                       {!unlocked && (
                         <div className="flex flex-wrap gap-1.5 mt-2 text-[10px] font-mono-num">
+                          {def.requiresBossKind && (
+                            <span
+                              className={`px-1.5 py-0.5 border flex items-center gap-1 ${
+                                bossDefeated
+                                  ? 'border-[#4ade80]/70 bg-[#14532d]/40 text-[#86efac]'
+                                  : 'border-[#f59e0b]/70 bg-[#451a03]/60 text-[#fcd34d]'
+                              }`}
+                            >
+                              <Trophy className="w-2.5 h-2.5" />
+                              <span>
+                                {bossDefeated
+                                  ? `Defeated ${def.bossLabel ?? def.requiresBossKind}`
+                                  : `Beat ${def.bossLabel ?? def.requiresBossKind}`}
+                              </span>
+                            </span>
+                          )}
                           <span
                             className={`px-1.5 py-0.5 border ${
                               hud.gold >= def.unlockGold
@@ -155,7 +225,8 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
                     {!unlocked ? (
                       <>
                         <span className="text-[10px] text-[#94a3b8] flex items-center gap-1">
-                          <Lock className="w-3 h-3" /> Locked Blueprint
+                          <Lock className="w-3 h-3" />{' '}
+                          {!bossDefeated ? 'Boss Locked' : 'Locked Blueprint'}
                         </span>
                         <button
                           type="button"
@@ -175,7 +246,9 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
                       <>
                         <span className="text-[11px] font-mono-num text-[#7dd3fc] flex items-center gap-1">
                           <Check className="w-3.5 h-3.5 text-[#4ade80]" />
-                          Owned: {owned}
+                          {def.maxOwned === 1 && atCap
+                            ? `Built (1/${def.maxOwned})`
+                            : `Owned: ${owned}`}
                         </span>
                         <div className="flex items-center gap-2">
                           <button
@@ -189,7 +262,9 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
                                 : 'bg-[#1a151c] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
                             }`}
                           >
-                            Build ({def.buildGold}G)
+                            {atCap && def.maxOwned === 1
+                              ? 'Built (1/1)'
+                              : `Build (${def.buildGold}G)`}
                           </button>
                           <button
                             type="button"
@@ -217,11 +292,12 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
           {placedList.length > 0 && (
             <div className="space-y-2 pt-2 border-t border-[#4d3f39]">
               <div className="font-pixel text-xs uppercase tracking-wider text-[#fde68a]">
-                Placed in Garden ({placedList.length})
+                Placed Furniture ({placedList.length})
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {placedList.map((entry) => {
                   const def = getFurnitureDef(entry.id as FurnitureId);
+                  const zoneLabel = entry.zone === 'house' ? 'Cottage' : 'Garden';
                   return (
                     <div
                       key={entry.instanceId}
@@ -232,7 +308,7 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
                           {def?.name ?? entry.id}
                         </div>
                         <div className="text-[10px] font-mono-num text-[#94a3b8]">
-                          Tile ({entry.tx}, {entry.ty})
+                          {zoneLabel} · ({entry.tx}, {entry.ty})
                         </div>
                       </div>
                       <button

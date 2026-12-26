@@ -430,7 +430,8 @@ export interface InteractionPrompt {
     | 'exit_house'
     | 'house_bed'
     | 'blueprint_table'
-    | 'garden_furniture';
+    | 'garden_furniture'
+    | 'garden_station';
   label: string;
   keyHint: string;
 }
@@ -482,6 +483,7 @@ export interface HudSnapshot {
   lastDeathLostOres: number;
   entryDepth?: number;
   defeatedBossDepths?: number[];
+  defeatedBossKinds?: string[];
   duckBossDefeated?: boolean;
   orbitCount?: number;
   cosmicDropCount?: number;
@@ -520,12 +522,40 @@ export interface HudSnapshot {
   blueprintModalOpen?: boolean;
   unlockedBlueprints?: string[];
   ownedFurniture?: Record<string, number>;
-  placedFurniture?: Array<{ instanceId: string; id: string; tx: number; ty: number }>;
+  placedFurniture?: Array<{
+    instanceId: string;
+    id: string;
+    tx: number;
+    ty: number;
+    zone?: 'surface' | 'house';
+    rotation?: 0 | 1 | 2 | 3;
+    displayGear?: ForgedGearItem;
+  }>;
   placingFurnitureId?: string | null;
+  placingRotation?: 0 | 1 | 2 | 3;
+  movingFurnitureId?: string | null;
+  movingStationKind?: 'anvil' | 'furnace' | 'raceAltar' | null;
+  stationPositions?: {
+    anvil: { tx: number; ty: number };
+    furnace: { tx: number; ty: number };
+    raceAltar: { tx: number; ty: number };
+  };
+  editFurnitureMode?: boolean;
+  furnitureSidebarOpen?: boolean;
+  pedestalModalInstanceId?: string | null;
   houseSleeping?: boolean;
+  seatActive?: boolean;
   swingActive?: boolean;
   swingLoops?: number;
   swingSpeedPct?: number;
+  swingLockedByName?: string | null;
   marshmallowModalOpen?: boolean;
+  roastingPeers?: Array<{
+    peerId: string;
+    peerName: string;
+    distance: number;
+    roast: number;
+    finished: boolean;
+  }>;
   stats: RunStats;
 }

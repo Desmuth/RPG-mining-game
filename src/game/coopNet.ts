@@ -7,12 +7,15 @@ import {
   type CoopLootShare,
   type CoopMemberSummary,
   type CoopPoseSnapshot,
+  type CoopRoastingPeer,
+  type CoopSwingRiderState,
   type CoopTradeSession,
   type CoopVoteDecision,
   type CoopVoteKind,
   type CoopVoteState,
   type TradeOffer,
 } from './coopLogic';
+import type { PlacedFurniture, StationPositions } from './houseLogic';
 import { isValidRoomCode, normalizeRoomCode } from './pvpLogic';
 import { buildPeerOptions } from './pvpNet';
 
@@ -65,6 +68,17 @@ export type CoopWireMessage =
   | { type: 'coop:trade_confirm'; tradeId: string; fromId: string; confirmed: boolean }
   | { type: 'coop:trade_commit'; eventId: string; session: CoopTradeSession }
   | { type: 'coop:trade_cancel'; tradeId: string; reason: string }
+  | {
+      type: 'coop:garden_sync';
+      placedFurniture: PlacedFurniture[];
+      stationPositions: StationPositions;
+      swingRider: CoopSwingRiderState | null;
+    }
+  | { type: 'coop:swing_req'; instanceId: string; peerId: string; peerName: string }
+  | { type: 'coop:swing_state'; rider: CoopSwingRiderState | null }
+  | { type: 'coop:swing_denied'; instanceId: string; occupiedBy: string }
+  | { type: 'coop:swing_leave'; instanceId: string; peerId: string }
+  | { type: 'coop:roast_state'; state: CoopRoastingPeer | null; peerId: string }
   | { type: 'coop:leave'; memberId: string };
 
 export interface CoopNetCallbacks {
@@ -286,10 +300,10 @@ export class CoopNetworkClient {
     fromPeerId: string,
     fast: boolean,
   ): void {
-    // Relay peer-to-peer poses and forge popups to all other guests.
+    // Relay peer-to-peer poses, forge popups, and live roasting sticks to all other guests.
     if (msg.type === 'coop:pose') {
       this.broadcastExcept(msg, fromPeerId, fast);
-    } else if (msg.type === 'coop:forge') {
+    } else if (msg.type === 'coop:forge' || msg.type === 'coop:roast_state') {
       this.broadcastExcept(msg, fromPeerId, false);
     }
     this.callbacks.onMessage(msg, fromPeerId);

@@ -1,4 +1,22 @@
-import type { OreId, OreInventory } from './types';
+import { BOSS_SCHEDULE } from './data';
+import type { EnemyKind, ForgedGearItem, OreId, OreInventory } from './types';
+
+export type FurnitureZone = 'surface' | 'house';
+export type FurnitureScope = 'both' | 'garden' | 'house';
+export type FurnitureRotation = 0 | 1 | 2 | 3;
+export type StationKind = 'anvil' | 'furnace' | 'raceAltar';
+
+export interface StationPositions {
+  anvil: { tx: number; ty: number };
+  furnace: { tx: number; ty: number };
+  raceAltar: { tx: number; ty: number };
+}
+
+export const DEFAULT_STATION_POSITIONS: StationPositions = {
+  anvil: { tx: 10, ty: 12 },
+  furnace: { tx: 8, ty: 11 },
+  raceAltar: { tx: 4, ty: 11 },
+};
 
 export type FurnitureId =
   | 'potted_fern'
@@ -7,10 +25,35 @@ export type FurnitureId =
   | 'stone_bench'
   | 'bird_bath'
   | 'koi_fountain'
-  | 'statue_duck'
   | 'garden_swing'
   | 'garden_pool'
-  | 'cozy_campfire';
+  | 'cozy_campfire'
+  | 'woven_carpet'
+  | 'oak_wardrobe'
+  | 'dining_table'
+  | 'cozy_armchair'
+  | 'bookshelf'
+  | 'gear_pedestal'
+  | 'statue_mole_king'
+  | 'statue_lawnmower'
+  | 'statue_toaster'
+  | 'statue_disco_skeleton'
+  | 'statue_knit_mech'
+  | 'statue_duck'
+  | 'statue_nebula_warden'
+  | 'statue_solar_colossus'
+  | 'statue_void_leviathan'
+  | 'statue_pulsar_architect';
+
+export interface BossStatueBonus {
+  damagePct?: number;
+  gemDamagePct?: number;
+  defensePct?: number;
+  cooldownPct?: number;
+  speedPct?: number;
+  hpPct?: number;
+  luckPct?: number;
+}
 
 export interface FurnitureDef {
   id: FurnitureId;
@@ -24,6 +67,12 @@ export interface FurnitureDef {
   unlockOres: Partial<Record<OreId, number>>;
   buildGold: number;
   walkable?: boolean;
+  scope?: FurnitureScope;
+  maxOwned?: number;
+  requiresBossKind?: EnemyKind;
+  bossLabel?: string;
+  statueBonus?: BossStatueBonus;
+  statueBonusLabel?: string;
   primaryColor: string;
   accentColor: string;
 }
@@ -33,33 +82,38 @@ export interface PlacedFurniture {
   id: FurnitureId;
   tx: number;
   ty: number;
+  zone?: FurnitureZone;
+  rotation?: FurnitureRotation;
+  displayGear?: ForgedGearItem;
 }
 
-// Cozy Cottage interior grid (14x11 tiles at 32px each = 448x352 px)
-export const HOUSE_WIDTH = 14;
-export const HOUSE_HEIGHT = 11;
+// Expanded Cozy Cottage interior grid (18x14 tiles at 32px each = 576x448 px)
+export const HOUSE_WIDTH = 18;
+export const HOUSE_HEIGHT = 14;
 
 export const HOUSE_BED_RECT = { x: 2, y: 2, w: 2, h: 2 };
-export const HOUSE_BLUEPRINT_RECT = { x: 10, y: 2, w: 2, h: 2 };
-export const HOUSE_TABLE_RECT = { x: 6, y: 5, w: 2, h: 1 };
-export const HOUSE_CHAIR_LEFT = { x: 5, y: 5 };
-export const HOUSE_CHAIR_RIGHT = { x: 8, y: 5 };
+export const HOUSE_BLUEPRINT_RECT = { x: 14, y: 2, w: 2, h: 2 };
+export const HOUSE_TABLE_RECT = { x: 8, y: 6, w: 2, h: 1 };
+export const HOUSE_CHAIR_LEFT = { x: 7, y: 6 };
+export const HOUSE_CHAIR_RIGHT = { x: 10, y: 6 };
 export const HOUSE_EXIT_TILES = [
-  { x: 6, y: 10 },
-  { x: 7, y: 10 },
+  { x: 8, y: 13 },
+  { x: 9, y: 13 },
 ];
-export const HOUSE_SPAWN_TILE = { x: 6.5, y: 8.6 };
+export const HOUSE_SPAWN_TILE = { x: 9, y: 11.4 };
 
 // Outside cottage door world coordinates (matches painted cottage door at cx+108..142, cy+104..160 where cx=160, cy=128)
 export const COTTAGE_DOOR_POS = { x: 285, y: 288 };
 export const COTTAGE_RETURN_POS = { x: 285, y: 334 };
 
 export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
+  // ---- Garden & Indoor Decor ----
   {
     id: 'potted_fern',
     name: 'Potted Fern',
-    description: 'A lush little terracotta fern for brightening the courtyard edges.',
+    description: 'A lush little terracotta fern for brightening rooms or garden paths.',
     functional: false,
+    scope: 'both',
     tileW: 1,
     tileH: 1,
     unlockGold: 100,
@@ -73,6 +127,7 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
     name: 'Tulip Planter',
     description: 'A cedar flower box overflowing with painted red and gold tulips.',
     functional: false,
+    scope: 'both',
     tileW: 2,
     tileH: 1,
     unlockGold: 150,
@@ -84,8 +139,9 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
   {
     id: 'garden_lantern',
     name: 'Lantern Post',
-    description: 'A wrought-iron garden lantern casting a warm golden halo.',
+    description: 'A wrought-iron lantern casting a warm golden halo.',
     functional: false,
+    scope: 'both',
     tileW: 1,
     tileH: 1,
     unlockGold: 220,
@@ -97,8 +153,10 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
   {
     id: 'stone_bench',
     name: 'Garden Bench',
-    description: 'A carved oak-and-iron bench along the garden path.',
-    functional: false,
+    description: 'A carved oak-and-iron bench — sit down and enjoy the view!',
+    functional: true,
+    functionalLabel: 'Sit',
+    scope: 'both',
     tileW: 2,
     tileH: 1,
     unlockGold: 260,
@@ -112,6 +170,7 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
     name: 'Stone Bird Bath',
     description: 'A dainty carved basin brimming with clear spring water.',
     functional: false,
+    scope: 'garden',
     tileW: 1,
     tileH: 1,
     unlockGold: 320,
@@ -120,12 +179,102 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
     primaryColor: '#94a3b8',
     accentColor: '#38bdf8',
   },
+  // ---- Cozy Cottage Furniture ----
+  {
+    id: 'woven_carpet',
+    name: 'Woven Carpet',
+    description: 'A plush crimson-and-gold woven rug you can walk across.',
+    functional: false,
+    walkable: true,
+    scope: 'both',
+    tileW: 3,
+    tileH: 2,
+    unlockGold: 140,
+    unlockOres: { copper: 4 },
+    buildGold: 80,
+    primaryColor: '#991b1b',
+    accentColor: '#fbbf24',
+  },
+  {
+    id: 'cozy_armchair',
+    name: 'Cozy Armchair',
+    description: 'A cushioned reading chair — sit down and take a breather!',
+    functional: true,
+    functionalLabel: 'Sit',
+    scope: 'both',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 200,
+    unlockOres: { copper: 5, tin: 3 },
+    buildGold: 120,
+    primaryColor: '#7f1d1d',
+    accentColor: '#fde68a',
+  },
+  {
+    id: 'dining_table',
+    name: 'Oak Side Table',
+    description: 'A polished oak table topped with a candle and porcelain cup.',
+    functional: false,
+    scope: 'both',
+    tileW: 2,
+    tileH: 1,
+    unlockGold: 210,
+    unlockOres: { iron: 4, tin: 3 },
+    buildGold: 130,
+    primaryColor: '#7c4d2b',
+    accentColor: '#f8fafc',
+  },
+  {
+    id: 'oak_wardrobe',
+    name: 'Oak Wardrobe',
+    description: 'A tall brass-handled wardrobe for your cottage bedroom.',
+    functional: false,
+    scope: 'both',
+    tileW: 2,
+    tileH: 1,
+    unlockGold: 280,
+    unlockOres: { iron: 6, silver: 2 },
+    buildGold: 170,
+    primaryColor: '#5c3a21',
+    accentColor: '#eab308',
+  },
+  {
+    id: 'bookshelf',
+    name: 'Smithing Bookshelf',
+    description: 'Shelves packed with colorful forging manuals and star charts.',
+    functional: false,
+    scope: 'both',
+    tileW: 2,
+    tileH: 1,
+    unlockGold: 300,
+    unlockOres: { iron: 5, silver: 3 },
+    buildGold: 180,
+    primaryColor: '#4e311d',
+    accentColor: '#38bdf8',
+  },
+  {
+    id: 'gear_pedestal',
+    name: 'Display Pedestal',
+    description: 'Showcase any weapon, pickaxe, or armor with its full cosmic/celestial aura!',
+    functional: true,
+    functionalLabel: 'Display',
+    scope: 'both',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 350,
+    unlockOres: { iron: 6, silver: 4 },
+    buildGold: 220,
+    primaryColor: '#475569',
+    accentColor: '#c084fc',
+  },
+  // ---- Signature Interactive Garden Pieces ----
   {
     id: 'garden_swing',
     name: 'Oak Garden Swing',
     description: 'Sit down and spam Pump to fly higher — spin really fast for a full 360° loop!',
     functional: true,
     functionalLabel: 'Swing',
+    scope: 'garden',
     tileW: 3,
     tileH: 2,
     unlockGold: 450,
@@ -140,6 +289,7 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
     name: 'Mini Fountain',
     description: 'A sparkling stone courtyard fountain with shimmering ripples.',
     functional: false,
+    scope: 'garden',
     tileW: 2,
     tileH: 2,
     unlockGold: 550,
@@ -151,9 +301,10 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
   {
     id: 'cozy_campfire',
     name: 'Starlight Fire Pit',
-    description: 'Crackling garden fire pit — interact to roast a cozy marshmallow!',
+    description: 'Crackling fire pit — roast marshmallows solo or with friends!',
     functional: true,
     functionalLabel: 'Roast',
+    scope: 'garden',
     tileW: 2,
     tileH: 2,
     unlockGold: 650,
@@ -165,9 +316,10 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
   {
     id: 'garden_pool',
     name: 'Garden Pool',
-    description: 'A crystal-blue tiled swimming pool — step in and splash around!',
+    description: 'Crystal-blue tiled pool — place adjacent pools to merge them into one big pool!',
     functional: true,
     functionalLabel: 'Splash',
+    scope: 'garden',
     tileW: 3,
     tileH: 2,
     unlockGold: 950,
@@ -177,11 +329,113 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
     primaryColor: '#e2e8f0',
     accentColor: '#06b6d4',
   },
+  // ---- Boss Trophy Statues (Max 1 each, unlocked after defeating that boss, give stat boosts!) ----
+  {
+    id: 'statue_mole_king',
+    name: 'Mole King Statue',
+    description: 'Trophy of the Depth 5 Mole King. Boosts Damage (+4%). Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'mole_king',
+    bossLabel: 'Depth 5 · Mole King',
+    statueBonus: { damagePct: 0.04 },
+    statueBonusLabel: '+4% DMG',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 250,
+    unlockOres: { copper: 6, iron: 4 },
+    buildGold: 150,
+    primaryColor: '#78350f',
+    accentColor: '#facc15',
+  },
+  {
+    id: 'statue_lawnmower',
+    name: 'Lawnmower Statue',
+    description: 'Trophy of the Depth 10 Haywire Lawnmower. Boosts Speed (+4%). Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'haywire_lawnmower',
+    bossLabel: 'Depth 10 · Lawnmower',
+    statueBonus: { speedPct: 0.04 },
+    statueBonusLabel: '+4% SPD',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 380,
+    unlockOres: { iron: 8, nickel: 4 },
+    buildGold: 220,
+    primaryColor: '#dc2626',
+    accentColor: '#e2e8f0',
+  },
+  {
+    id: 'statue_toaster',
+    name: 'Toaster Overlord Statue',
+    description: 'Trophy of the Depth 15 Toaster Overlord. Boosts Defense (+4%). Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'toaster_overlord',
+    bossLabel: 'Depth 15 · Toaster',
+    statueBonus: { defensePct: 0.04 },
+    statueBonusLabel: '+4% DEF',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 520,
+    unlockOres: { silver: 6, zinc: 6 },
+    buildGold: 300,
+    primaryColor: '#94a3b8',
+    accentColor: '#f97316',
+  },
+  {
+    id: 'statue_disco_skeleton',
+    name: 'Disco Skeleton Statue',
+    description: 'Trophy of the Depth 20 Disco Skeleton. Cuts Cooldowns (-5%). Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'disco_skeleton',
+    bossLabel: 'Depth 20 · Disco Skel',
+    statueBonus: { cooldownPct: 0.05 },
+    statueBonusLabel: '-5% CD',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 700,
+    unlockOres: { gold: 6, silver: 6 },
+    buildGold: 400,
+    primaryColor: '#a855f7',
+    accentColor: '#f8fafc',
+  },
+  {
+    id: 'statue_knit_mech',
+    name: 'Knit Mech Statue',
+    description: 'Trophy of the Depth 25 Knit Mech. Boosts Max HP (+8%). Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'knit_mech',
+    bossLabel: 'Depth 25 · Knit Mech',
+    statueBonus: { hpPct: 0.08 },
+    statueBonusLabel: '+8% HP',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 900,
+    unlockOres: { titanium: 6, gold: 6 },
+    buildGold: 520,
+    primaryColor: '#be123c',
+    accentColor: '#fde68a',
+  },
   {
     id: 'statue_duck',
     name: 'Golden Duck Statue',
-    description: 'A gloriously smug trophy honoring the dreaded Depth 30 Duck.',
+    description: 'Trophy of the Depth 30 Cosmic Duck. Boosts Damage (+6%) & Luck (+5%). Max 1.',
     functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'cosmic_duck',
+    bossLabel: 'Depth 30 · Cosmic Duck',
+    statueBonus: { damagePct: 0.06, luckPct: 0.05 },
+    statueBonusLabel: '+6% DMG · +5% LUCK',
     tileW: 1,
     tileH: 1,
     unlockGold: 1200,
@@ -189,6 +443,82 @@ export const FURNITURE_CATALOG: readonly FurnitureDef[] = [
     buildGold: 750,
     primaryColor: '#facc15',
     accentColor: '#f97316',
+  },
+  {
+    id: 'statue_nebula_warden',
+    name: 'Nebula Warden Statue',
+    description: 'Trophy of the Space Nebula Warden. Boosts Gem Damage (+6%). Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'nebula_warden',
+    bossLabel: 'Space · Nebula Warden',
+    statueBonus: { gemDamagePct: 0.06 },
+    statueBonusLabel: '+6% GEM DMG',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 1400,
+    unlockOres: { starcore: 4, lunar_silver: 4 },
+    buildGold: 850,
+    primaryColor: '#6366f1',
+    accentColor: '#67e8f9',
+  },
+  {
+    id: 'statue_solar_colossus',
+    name: 'Solar Colossus Statue',
+    description: 'Trophy of the Space Solar Colossus. Boosts Damage (+6%). Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'solar_colossus',
+    bossLabel: 'Space · Solar Colossus',
+    statueBonus: { damagePct: 0.06 },
+    statueBonusLabel: '+6% DMG',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 1600,
+    unlockOres: { solar_gold: 4, celestium: 4 },
+    buildGold: 950,
+    primaryColor: '#f59e0b',
+    accentColor: '#fef08a',
+  },
+  {
+    id: 'statue_void_leviathan',
+    name: 'Void Leviathan Statue',
+    description: 'Trophy of the Space Void Leviathan. Boosts Defense (+5%) & Speed (+4%). Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'void_leviathan',
+    bossLabel: 'Space · Void Leviathan',
+    statueBonus: { defensePct: 0.05, speedPct: 0.04 },
+    statueBonusLabel: '+5% DEF · +4% SPD',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 1800,
+    unlockOres: { voidium: 4, quasarite: 4 },
+    buildGold: 1050,
+    primaryColor: '#312e81',
+    accentColor: '#e879f9',
+  },
+  {
+    id: 'statue_pulsar_architect',
+    name: 'Pulsar Architect Statue',
+    description: 'Trophy of the Space Pulsar Architect. Cuts Cooldowns (-6%) & +5% Luck. Max 1.',
+    functional: false,
+    scope: 'both',
+    maxOwned: 1,
+    requiresBossKind: 'pulsar_architect',
+    bossLabel: 'Space · Pulsar Architect',
+    statueBonus: { cooldownPct: 0.06, luckPct: 0.05 },
+    statueBonusLabel: '-6% CD · +5% LUCK',
+    tileW: 1,
+    tileH: 1,
+    unlockGold: 2000,
+    unlockOres: { eternium: 4, celestium: 6 },
+    buildGold: 1200,
+    primaryColor: '#0891b2',
+    accentColor: '#fef08a',
   },
 ];
 
@@ -202,17 +532,105 @@ export function getFurnitureDef(id: FurnitureId): FurnitureDef {
   return FURNITURE_BY_ID[id];
 }
 
+export function getEffectiveFurnitureSize(
+  id: FurnitureId,
+  rotation: FurnitureRotation = 0,
+): { tileW: number; tileH: number } {
+  const def = FURNITURE_BY_ID[id];
+  if (!def) return { tileW: 1, tileH: 1 };
+  return rotation % 2 === 1
+    ? { tileW: def.tileH, tileH: def.tileW }
+    : { tileW: def.tileW, tileH: def.tileH };
+}
+
+export function isFurnitureAllowedInZone(id: FurnitureId, zone: FurnitureZone): boolean {
+  const def = FURNITURE_BY_ID[id];
+  if (!def) return false;
+  const scope = def.scope ?? 'both';
+  if (scope === 'both') return true;
+  if (scope === 'garden') return zone === 'surface';
+  return zone === 'house';
+}
+
+export function getBossKindsFromDepths(defeatedBossDepths: readonly number[]): EnemyKind[] {
+  const out = new Set<EnemyKind>();
+  for (const d of defeatedBossDepths) {
+    const kind = BOSS_SCHEDULE[d];
+    if (kind) out.add(kind);
+    if (d >= 30) out.add('cosmic_duck');
+  }
+  return Array.from(out);
+}
+
+export function isBossStatueUnlocked(
+  id: FurnitureId,
+  defeatedBossKinds: readonly string[],
+): boolean {
+  const def = FURNITURE_BY_ID[id];
+  if (!def?.requiresBossKind) return true;
+  return defeatedBossKinds.includes(def.requiresBossKind);
+}
+
+export function countTotalFurnitureOwnedAndPlaced(
+  id: FurnitureId,
+  ownedCounts: Partial<Record<FurnitureId, number>>,
+  placed: readonly PlacedFurniture[],
+): number {
+  const owned = ownedCounts[id] ?? 0;
+  const placedCount = placed.filter((p) => p.id === id).length;
+  return owned + placedCount;
+}
+
+export function computeBossStatueBonuses(placed: readonly PlacedFurniture[]): {
+  damagePct: number;
+  gemDamagePct: number;
+  defensePct: number;
+  cooldownPct: number;
+  speedPct: number;
+  hpPct: number;
+  luckPct: number;
+} {
+  const totals = {
+    damagePct: 0,
+    gemDamagePct: 0,
+    defensePct: 0,
+    cooldownPct: 0,
+    speedPct: 0,
+    hpPct: 0,
+    luckPct: 0,
+  };
+  const seen = new Set<FurnitureId>();
+  for (const pf of placed) {
+    if (seen.has(pf.id)) continue;
+    const bonus = FURNITURE_BY_ID[pf.id]?.statueBonus;
+    if (!bonus) continue;
+    seen.add(pf.id);
+    totals.damagePct += bonus.damagePct ?? 0;
+    totals.gemDamagePct += bonus.gemDamagePct ?? 0;
+    totals.defensePct += bonus.defensePct ?? 0;
+    totals.cooldownPct += bonus.cooldownPct ?? 0;
+    totals.speedPct += bonus.speedPct ?? 0;
+    totals.hpPct += bonus.hpPct ?? 0;
+    totals.luckPct += bonus.luckPct ?? 0;
+  }
+  return totals;
+}
+
 export function canUnlockBlueprint(
   id: FurnitureId,
   unlockedIds: readonly FurnitureId[],
   gold: number,
   stash: OreInventory,
+  defeatedBossKinds?: readonly string[],
 ): { ok: boolean; reason: string | null } {
   if (unlockedIds.includes(id)) {
     return { ok: false, reason: 'Blueprint already unlocked.' };
   }
   const def = FURNITURE_BY_ID[id];
   if (!def) return { ok: false, reason: 'Unknown blueprint.' };
+  if (def.requiresBossKind && defeatedBossKinds && !defeatedBossKinds.includes(def.requiresBossKind)) {
+    return { ok: false, reason: `Defeat ${def.bossLabel ?? def.requiresBossKind} first!` };
+  }
   if (gold < def.unlockGold) {
     return { ok: false, reason: `Need ${def.unlockGold}G to unlock.` };
   }
@@ -230,6 +648,7 @@ export function unlockBlueprint(
   unlockedIds: readonly FurnitureId[],
   gold: number,
   stash: OreInventory,
+  defeatedBossKinds?: readonly string[],
 ): {
   ok: boolean;
   message: string;
@@ -237,7 +656,7 @@ export function unlockBlueprint(
   nextGold: number;
   nextStash: OreInventory;
 } {
-  const check = canUnlockBlueprint(id, unlockedIds, gold, stash);
+  const check = canUnlockBlueprint(id, unlockedIds, gold, stash, defeatedBossKinds);
   if (!check.ok) {
     return {
       ok: false,
@@ -265,11 +684,19 @@ export function canBuildFurniture(
   id: FurnitureId,
   unlockedIds: readonly FurnitureId[],
   gold: number,
+  ownedCounts?: Partial<Record<FurnitureId, number>>,
+  placed?: readonly PlacedFurniture[],
 ): { ok: boolean; reason: string | null } {
   const def = FURNITURE_BY_ID[id];
   if (!def) return { ok: false, reason: 'Unknown furniture.' };
   if (!unlockedIds.includes(id)) {
     return { ok: false, reason: 'Unlock this blueprint first!' };
+  }
+  if (def.maxOwned && ownedCounts && placed) {
+    const total = countTotalFurnitureOwnedAndPlaced(id, ownedCounts, placed);
+    if (total >= def.maxOwned) {
+      return { ok: false, reason: `Limit reached: only ${def.maxOwned} ${def.name} allowed.` };
+    }
   }
   if (gold < def.buildGold) {
     return { ok: false, reason: `Need ${def.buildGold}G to build.` };
@@ -282,13 +709,14 @@ export function buildFurniture(
   unlockedIds: readonly FurnitureId[],
   ownedCounts: Partial<Record<FurnitureId, number>>,
   gold: number,
+  placed: readonly PlacedFurniture[] = [],
 ): {
   ok: boolean;
   message: string;
   nextOwned: Partial<Record<FurnitureId, number>>;
   nextGold: number;
 } {
-  const check = canBuildFurniture(id, unlockedIds, gold);
+  const check = canBuildFurniture(id, unlockedIds, gold, ownedCounts, placed);
   if (!check.ok) {
     return {
       ok: false,
@@ -302,7 +730,7 @@ export function buildFurniture(
   nextOwned[id] = (nextOwned[id] ?? 0) + 1;
   return {
     ok: true,
-    message: `Built ${def.name}! Ready to place in your garden.`,
+    message: `Built ${def.name}! Ready to place.`,
     nextOwned,
     nextGold: gold - def.buildGold,
   };
@@ -327,23 +755,45 @@ export function canPlaceFurnitureAt(
   ty: number,
   placed: readonly PlacedFurniture[],
   isBaseTileBlocked: (x: number, y: number) => boolean,
+  options?: {
+    zone?: FurnitureZone;
+    rotation?: FurnitureRotation;
+    ignoreInstanceId?: string;
+  },
 ): boolean {
   const def = FURNITURE_BY_ID[id];
   if (!def) return false;
-  for (let dy = 0; dy < def.tileH; dy++) {
-    for (let dx = 0; dx < def.tileW; dx++) {
+  const zone: FurnitureZone = options?.zone ?? 'surface';
+  if (!isFurnitureAllowedInZone(id, zone)) return false;
+  const rotation: FurnitureRotation = options?.rotation ?? 0;
+  const { tileW, tileH } = getEffectiveFurnitureSize(id, rotation);
+
+  for (let dy = 0; dy < tileH; dy++) {
+    for (let dx = 0; dx < tileW; dx++) {
       const gx = tx + dx;
       const gy = ty + dy;
       if (isBaseTileBlocked(gx, gy)) return false;
-      // Keep cottage doorway walkway & cave entrance mouth clear
-      if (gx >= 8 && gx <= 9 && gy >= 9 && gy <= 10) return false;
-      if (gx >= 26 && gx <= 28 && gy >= 11 && gy <= 13) return false;
+      if (zone === 'surface') {
+        // Keep cottage doorway walkway & cave entrance mouth clear
+        if (gx >= 8 && gx <= 9 && gy >= 9 && gy <= 10) return false;
+        if (gx >= 26 && gx <= 28 && gy >= 11 && gy <= 13) return false;
+      } else {
+        // Keep cottage exit tiles clear
+        if (HOUSE_EXIT_TILES.some((e) => e.x === gx && e.y === gy)) return false;
+      }
     }
   }
   for (const existing of placed) {
+    if (options?.ignoreInstanceId && existing.instanceId === options.ignoreInstanceId) continue;
+    const eZone: FurnitureZone = existing.zone ?? 'surface';
+    if (eZone !== zone) continue;
     const eDef = FURNITURE_BY_ID[existing.id];
     if (!eDef) continue;
-    if (isFurnitureRectOverlapping(tx, ty, def.tileW, def.tileH, existing.tx, existing.ty, eDef.tileW, eDef.tileH)) {
+    // Allow placing solid furniture on top of a walkable carpet!
+    if (eDef.walkable && !def.walkable && eDef.id === 'woven_carpet') continue;
+    if (def.walkable && !eDef.walkable && def.id === 'woven_carpet') continue;
+    const eSize = getEffectiveFurnitureSize(existing.id, existing.rotation ?? 0);
+    if (isFurnitureRectOverlapping(tx, ty, tileW, tileH, existing.tx, existing.ty, eSize.tileW, eSize.tileH)) {
       return false;
     }
   }
@@ -357,6 +807,7 @@ export function findNearestValidFurnitureTile(
   placed: readonly PlacedFurniture[],
   isBaseTileBlocked: (x: number, y: number) => boolean,
   maxRadius = 10,
+  options?: { zone?: FurnitureZone; rotation?: FurnitureRotation; ignoreInstanceId?: string },
 ): { tx: number; ty: number } | null {
   for (let r = 0; r <= maxRadius; r++) {
     let best: { tx: number; ty: number; dist: number } | null = null;
@@ -365,7 +816,7 @@ export function findNearestValidFurnitureTile(
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
         const tx = originTx + dx;
         const ty = originTy + dy;
-        if (!canPlaceFurnitureAt(id, tx, ty, placed, isBaseTileBlocked)) continue;
+        if (!canPlaceFurnitureAt(id, tx, ty, placed, isBaseTileBlocked, options)) continue;
         const dist = dx * dx + dy * dy;
         if (!best || dist < best.dist) {
           best = { tx, ty, dist };
@@ -385,6 +836,7 @@ export function placeFurniture(
   placed: readonly PlacedFurniture[],
   isBaseTileBlocked: (x: number, y: number) => boolean,
   instanceId: string,
+  options?: { zone?: FurnitureZone; rotation?: FurnitureRotation },
 ): {
   ok: boolean;
   message: string;
@@ -395,20 +847,25 @@ export function placeFurniture(
   if (!def) {
     return { ok: false, message: 'Unknown furniture.', nextOwned: { ...ownedCounts }, nextPlaced: [...placed] };
   }
+  const zone: FurnitureZone = options?.zone ?? 'surface';
+  const rotation: FurnitureRotation = options?.rotation ?? 0;
   const have = ownedCounts[id] ?? 0;
   if (have <= 0) {
     return { ok: false, message: `Build a ${def.name} first!`, nextOwned: { ...ownedCounts }, nextPlaced: [...placed] };
   }
-  if (!canPlaceFurnitureAt(id, tx, ty, placed, isBaseTileBlocked)) {
-    return { ok: false, message: 'Cannot place there — pick an open garden spot!', nextOwned: { ...ownedCounts }, nextPlaced: [...placed] };
+  if (!isFurnitureAllowedInZone(id, zone)) {
+    return { ok: false, message: `${def.name} can only be placed outdoors in your garden!`, nextOwned: { ...ownedCounts }, nextPlaced: [...placed] };
+  }
+  if (!canPlaceFurnitureAt(id, tx, ty, placed, isBaseTileBlocked, { zone, rotation })) {
+    return { ok: false, message: 'Cannot place there — pick an open spot!', nextOwned: { ...ownedCounts }, nextPlaced: [...placed] };
   }
   const nextOwned = { ...ownedCounts };
   nextOwned[id] = Math.max(0, have - 1);
   return {
     ok: true,
-    message: `Placed ${def.name} in your garden!`,
+    message: `Placed ${def.name}!`,
     nextOwned,
-    nextPlaced: [...placed, { instanceId, id, tx, ty }],
+    nextPlaced: [...placed, { instanceId, id, tx, ty, zone, rotation }],
   };
 }
 
@@ -440,10 +897,14 @@ export function normalizeHouseState(parsed: {
   unlockedBlueprints?: unknown;
   ownedFurniture?: unknown;
   placedFurniture?: unknown;
+  stationPositions?: unknown;
+  defeatedBossKinds?: unknown;
 }): {
   unlockedBlueprints: FurnitureId[];
   ownedFurniture: Partial<Record<FurnitureId, number>>;
   placedFurniture: PlacedFurniture[];
+  stationPositions: StationPositions;
+  defeatedBossKinds: string[];
 } {
   const unlockedBlueprints: FurnitureId[] = [];
   if (Array.isArray(parsed.unlockedBlueprints)) {
@@ -477,35 +938,101 @@ export function normalizeHouseState(parsed: {
         typeof (raw as PlacedFurniture).tx === 'number' &&
         typeof (raw as PlacedFurniture).ty === 'number'
       ) {
-        placedFurniture.push({
-          instanceId: (raw as PlacedFurniture).instanceId,
-          id: (raw as PlacedFurniture).id,
-          tx: Math.round((raw as PlacedFurniture).tx),
-          ty: Math.round((raw as PlacedFurniture).ty),
-        });
+        const entry = raw as PlacedFurniture;
+        const zone: FurnitureZone = entry.zone === 'house' ? 'house' : 'surface';
+        const rot = typeof entry.rotation === 'number' ? ((Math.round(entry.rotation) % 4 + 4) % 4) as FurnitureRotation : 0;
+        const item: PlacedFurniture = {
+          instanceId: entry.instanceId,
+          id: entry.id,
+          tx: Math.round(entry.tx),
+          ty: Math.round(entry.ty),
+          zone,
+          rotation: rot,
+        };
+        if (entry.displayGear && typeof entry.displayGear === 'object' && typeof entry.displayGear.name === 'string') {
+          item.displayGear = { ...entry.displayGear };
+        }
+        placedFurniture.push(item);
       }
     }
   }
 
-  return { unlockedBlueprints, ownedFurniture, placedFurniture };
+  const rawStations = parsed.stationPositions as Partial<StationPositions> | undefined;
+  const stationPositions: StationPositions = {
+    anvil:
+      rawStations?.anvil && typeof rawStations.anvil.tx === 'number' && typeof rawStations.anvil.ty === 'number'
+        ? { tx: Math.round(rawStations.anvil.tx), ty: Math.round(rawStations.anvil.ty) }
+        : { ...DEFAULT_STATION_POSITIONS.anvil },
+    furnace:
+      rawStations?.furnace && typeof rawStations.furnace.tx === 'number' && typeof rawStations.furnace.ty === 'number'
+        ? { tx: Math.round(rawStations.furnace.tx), ty: Math.round(rawStations.furnace.ty) }
+        : { ...DEFAULT_STATION_POSITIONS.furnace },
+    raceAltar:
+      rawStations?.raceAltar && typeof rawStations.raceAltar.tx === 'number' && typeof rawStations.raceAltar.ty === 'number'
+        ? { tx: Math.round(rawStations.raceAltar.tx), ty: Math.round(rawStations.raceAltar.ty) }
+        : { ...DEFAULT_STATION_POSITIONS.raceAltar },
+  };
+
+  const defeatedBossKinds: string[] = Array.isArray(parsed.defeatedBossKinds)
+    ? Array.from(new Set(parsed.defeatedBossKinds.filter((x): x is string => typeof x === 'string')))
+    : [];
+
+  return { unlockedBlueprints, ownedFurniture, placedFurniture, stationPositions, defeatedBossKinds };
 }
 
 // ---------------------------------------------------------------------------
-// Pool Water Bounds (inner recessed water inside the 3x2 stone deck border)
+// Connected Pool Water Bounds (adjacent garden_pools dynamically merge!)
 // ---------------------------------------------------------------------------
 export const POOL_BORDER_PX = 8;
+
+export interface PoolConnections {
+  n: boolean;
+  s: boolean;
+  e: boolean;
+  w: boolean;
+}
+
+export function getPoolConnections(
+  target: PlacedFurniture,
+  allPlaced: readonly PlacedFurniture[],
+): PoolConnections {
+  const zone: FurnitureZone = target.zone ?? 'surface';
+  const size = getEffectiveFurnitureSize(target.id, target.rotation ?? 0);
+  const conn: PoolConnections = { n: false, s: false, e: false, w: false };
+
+  for (const other of allPlaced) {
+    if (other.instanceId === target.instanceId || other.id !== 'garden_pool') continue;
+    if ((other.zone ?? 'surface') !== zone) continue;
+    const oSize = getEffectiveFurnitureSize(other.id, other.rotation ?? 0);
+
+    const xOverlap = target.tx < other.tx + oSize.tileW && target.tx + size.tileW > other.tx;
+    const yOverlap = target.ty < other.ty + oSize.tileH && target.ty + size.tileH > other.ty;
+
+    if (xOverlap && other.ty + oSize.tileH === target.ty) conn.n = true;
+    if (xOverlap && target.ty + size.tileH === other.ty) conn.s = true;
+    if (yOverlap && other.tx + oSize.tileW === target.tx) conn.w = true;
+    if (yOverlap && target.tx + size.tileW === other.tx) conn.e = true;
+  }
+  return conn;
+}
 
 export function getPoolWaterRect(
   tx: number,
   ty: number,
   tileSize = 32,
+  rotation: FurnitureRotation = 0,
+  connections?: PoolConnections,
 ): { x: number; y: number; w: number; h: number } {
-  const def = FURNITURE_BY_ID.garden_pool;
+  const { tileW, tileH } = getEffectiveFurnitureSize('garden_pool', rotation);
+  const padN = connections?.n ? 0 : POOL_BORDER_PX;
+  const padS = connections?.s ? 0 : POOL_BORDER_PX;
+  const padW = connections?.w ? 0 : POOL_BORDER_PX;
+  const padE = connections?.e ? 0 : POOL_BORDER_PX;
   return {
-    x: tx * tileSize + POOL_BORDER_PX,
-    y: ty * tileSize + POOL_BORDER_PX,
-    w: def.tileW * tileSize - POOL_BORDER_PX * 2,
-    h: def.tileH * tileSize - POOL_BORDER_PX * 2,
+    x: tx * tileSize + padW,
+    y: ty * tileSize + padN,
+    w: tileW * tileSize - padW - padE,
+    h: tileH * tileSize - padN - padS,
   };
 }
 
@@ -514,10 +1041,13 @@ export function getPoolContainingPoint(
   py: number,
   placed: readonly PlacedFurniture[],
   tileSize = 32,
+  zone: FurnitureZone = 'surface',
 ): { instanceId: string; rect: { x: number; y: number; w: number; h: number } } | null {
   for (const pf of placed) {
     if (pf.id !== 'garden_pool') continue;
-    const rect = getPoolWaterRect(pf.tx, pf.ty, tileSize);
+    if ((pf.zone ?? 'surface') !== zone) continue;
+    const conn = getPoolConnections(pf, placed);
+    const rect = getPoolWaterRect(pf.tx, pf.ty, tileSize, pf.rotation ?? 0, conn);
     if (px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h) {
       return { instanceId: pf.instanceId, rect };
     }
@@ -536,9 +1066,7 @@ export interface SwingState {
   omega: number;
   /** Completed full 360° loops over the top bar */
   fullLoops: number;
-  /** Highest absolute angle bucket crossed for loop counting */
   lastLoopIndex: number;
-  /** Peak |angle| reached during this session (0..PI+) */
   peakAngle: number;
 }
 
@@ -559,7 +1087,6 @@ export function createSwingState(instanceId: string): SwingState {
 }
 
 export function pumpSwing(state: SwingState): SwingState {
-  // Always push in the direction of motion (or forward if nearly paused)
   const dir = state.omega >= -0.25 && state.angle >= -Math.PI ? (state.omega >= 0 ? 1 : -1) : state.omega >= 0 ? 1 : -1;
   const speedBoost = Math.abs(state.angle) < 0.7 ? 1.15 : 1.0;
   const nextOmega = Math.max(
@@ -579,7 +1106,6 @@ export function stepSwingPhysics(
   omega = Math.max(-SWING_MAX_OMEGA, Math.min(SWING_MAX_OMEGA, omega));
   const angle = state.angle + omega * clampedDt;
 
-  // Count a full loop every time the rider crosses straight upside down (odd multiples of PI)
   const prevTop = Math.floor((state.angle + Math.PI) / (Math.PI * 2));
   const nextTop = Math.floor((angle + Math.PI) / (Math.PI * 2));
   const completedLoop = nextTop !== prevTop;
@@ -636,12 +1162,6 @@ export const MARSHMALLOW_TIERS: readonly MarshmallowTier[] = [
   { id: 'burnt', label: 'Burnt', minRoast: 0.93, color: '#1c1917', badgeColor: '#ef4444', blurb: 'Oops! Charred to a smoky crisp!' },
 ];
 
-/**
- * Heat rate per second based on normalized distance from the flame (0 = right in flames, 1 = far away).
- * - Right in the flame (d=0): ~0.58/s (burns fast in ~1.7s!)
- * - Mid-sweet spot (d=0.5): ~0.16/s (reaches Golden Brown ~0.76 in ~4.8s!)
- * - Far away (d=1.0): ~0.006/s (stays Ice Cold after 5s!)
- */
 export function getMarshmallowHeatRate(distance: number): number {
   const d = Math.max(0, Math.min(1, distance));
   return 0.006 + Math.pow(1 - d, 2.2) * 0.58;
@@ -687,4 +1207,3 @@ export function getMarshmallowColor(roast: number): string {
   const bb = Math.round(b1 + (b2 - b1) * t);
   return `rgb(${rr}, ${gg}, ${bb})`;
 }
-

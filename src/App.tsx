@@ -5,16 +5,24 @@ import { CoopModal } from './components/CoopModal';
 import { CoopVoteBar } from './components/CoopVoteBar';
 import { ForgeModal } from './components/ForgeModal';
 import { FurnaceModal } from './components/FurnaceModal';
+import { FurnitureSidebar } from './components/FurnitureSidebar';
 import { GameHud } from './components/GameHud';
 import { GameOverModal } from './components/GameOverModal';
 import { GemForgeModal } from './components/GemForgeModal';
 import { MarshmallowModal } from './components/MarshmallowModal';
 import { NeighborModal } from './components/NeighborModal';
 import { PauseModal } from './components/PauseModal';
+import { PedestalModal } from './components/PedestalModal';
 import { PvpArena } from './components/PvpArena';
 import { PvpModal } from './components/PvpModal';
 import { RaceModal } from './components/RaceModal';
-import { getFurnitureDef, type FurnitureId } from './game/houseLogic';
+import {
+  DEFAULT_STATION_POSITIONS,
+  getFurnitureDef,
+  type FurnitureId,
+  type PlacedFurniture,
+  type StationKind,
+} from './game/houseLogic';
 import { SaveSlotsModal, type SaveSlotsModalMode } from './components/SaveSlotsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
@@ -212,6 +220,7 @@ export default function App() {
   const coopNameRef = useRef<string>(pvpPlayerName);
   const coopRoomCodeRef = useRef<string>(coopRoomCode);
   const coopSeenEventIdsRef = useRef<Set<string>>(new Set());
+  const hudRef = useRef<HudSnapshot>(hud);
 
   coopRoleRef.current = coopRole;
   coopSelfIdRef.current = coopSelfId;
@@ -220,6 +229,7 @@ export default function App() {
   coopTradeRef.current = coopTrade;
   coopNameRef.current = pvpPlayerName;
   coopRoomCodeRef.current = coopRoomCode;
+  hudRef.current = hud;
 
   const markEventSeen = (eventId: string): boolean => {
     const set = coopSeenEventIdsRef.current;
@@ -439,6 +449,13 @@ export default function App() {
             );
             const next = selfSummary ? [selfSummary, ...others, msg.member] : [...others, msg.member];
             syncHostRoster(next);
+            const curHud = hudRef.current;
+            client.sendTo(fromPeerId, {
+              type: 'coop:garden_sync',
+              placedFurniture: (curHud.placedFurniture ?? []) as PlacedFurniture[],
+              stationPositions: curHud.stationPositions ?? DEFAULT_STATION_POSITIONS,
+              swingRider: engine?.getCurrentSwingRider() ?? null,
+            });
           }
         } else if (msg.type === 'coop:roster') {
           coopMembersRef.current = msg.members;
@@ -657,20 +674,88 @@ export default function App() {
             coopTradeRef.current = null;
             setCoopTrade(null);
           }
+        } else if (msg.type === 'coop:garden_sync') {
+          if (coopRoleRef.current === 'guest') {
+            engine?.applyCoopGardenSync(
+              msg.placedFurniture,
+              msg.stationPositions,
+              msg.swingRider,
+            );
+          }
+        } else if (msg.type === 'coop:swing_req') {
+          if (coopRoleRef.current === 'host') {
+            const currentRider = engine?.getCurrentSwingRider() ?? null;
+            if (currentRider && currentRider.peerId !== msg.peerId) {
+              client.sendTo(fromPeerId, {
+                type: 'coop:swing_denied',
+                instanceId: msg.instanceId,
+                occupiedBy: currentRider.peerName,
+              });
+            } else {
+              const nextRider = {
+                instanceId: msg.instanceId,
+                peerId: msg.peerId,
+                peerName: msg.peerName,
+                angle: 0,
+                omega: 0,
+                fullLoops: 0,
+              };
+              engine?.applyCoopSwingState(nextRider);
+              client.broadcast({ type: 'coop:swing_state', rider: nextRider });
+            }
+          }
+        } else if (msg.type === 'coop:swing_state') {
+          engine?.applyCoopSwingState(msg.rider);
+          if (coopRoleRef.current === 'host') {
+            client.broadcastExcept(msg, fromPeerId);
+          }
+        } else if (msg.type === 'coop:swing_denied') {
+          engine?.handleCoopSwingDenied(msg.occupiedBy);
+        } else if (msg.type === 'coop:swing_leave') {
+          if (coopRoleRef.current === 'host') {
+            const currentRider = engine?.getCurrentSwingRider() ?? null;
+            if (
+              currentRider &&
+              currentRider.peerId === msg.peerId &&
+              currentRider.instanceId === msg.instanceId
+            ) {
+              engine?.applyCoopSwingState(null);
+              client.broadcast({ type: 'coop:swing_state', rider: null });
+            }
+          }
+        } else if (msg.type === 'coop:roast_state') {
+          engine?.applyCoopRoastState(msg.peerId, msg.state);
+          if (coopRoleRef.current === 'host') {
+            client.broadcastExcept(msg, fromPeerId);
+          }
         } else if (msg.type === 'coop:leave') {
           if (coopRoleRef.current === 'host') {
             engine?.removeRemotePeer(msg.memberId);
+            engine?.applyCoopRoastState(msg.memberId, null);
+            const curRider = engine?.getCurrentSwingRider() ?? null;
+            if (curRider?.peerId === msg.memberId) {
+              engine?.applyCoopSwingState(null);
+              client.broadcast({ type: 'coop:swing_state', rider: null });
+            }
             const next = coopMembersRef.current.filter((m) => m.id !== msg.memberId);
             syncHostRoster(next);
           }
         }
       },
       onPeerDisconnect: (peerId) => {
-        engineRef.current?.removeRemotePeer(peerId);
+        const engine = engineRef.current;
+        engine?.removeRemotePeer(peerId);
+        engine?.applyCoopRoastState(peerId, null);
         if (coopRoleRef.current === 'host') {
+          const curRider = engine?.getCurrentSwingRider() ?? null;
+          if (curRider?.peerId === peerId) {
+            engine?.applyCoopSwingState(null);
+            client.broadcast({ type: 'coop:swing_state', rider: null });
+          }
           const next = coopMembersRef.current.filter((m) => m.id !== peerId);
           syncHostRoster(next);
         } else {
+          engine?.clearCoopGardenSync();
           setCoopMembers([]);
           setCoopVote(null);
           setCoopTrade(null);
@@ -732,6 +817,49 @@ export default function App() {
           );
         }
       },
+      onGardenChanged: (placed, stations) => {
+        if (coopRoleRef.current === 'host') {
+          coopNetRef.current?.broadcast({
+            type: 'coop:garden_sync',
+            placedFurniture: placed,
+            stationPositions: stations,
+            swingRider: engineRef.current?.getCurrentSwingRider() ?? null,
+          });
+        }
+      },
+      onSwingRequest: (instanceId) => {
+        if (coopRoleRef.current === 'guest') {
+          coopNetRef.current?.broadcast({
+            type: 'coop:swing_req',
+            instanceId,
+            peerId: coopSelfIdRef.current || 'guest',
+            peerName: coopNameRef.current || 'Ally',
+          });
+        }
+      },
+      onSwingLeave: (instanceId) => {
+        if (coopRoleRef.current === 'guest') {
+          coopNetRef.current?.broadcast({
+            type: 'coop:swing_leave',
+            instanceId,
+            peerId: coopSelfIdRef.current || 'guest',
+          });
+        }
+      },
+      onSwingState: (rider) => {
+        if (coopRoleRef.current === 'host') {
+          coopNetRef.current?.broadcast({ type: 'coop:swing_state', rider });
+        }
+      },
+      onRoastState: (state) => {
+        if (coopRoleRef.current) {
+          coopNetRef.current?.broadcast({
+            type: 'coop:roast_state',
+            peerId: coopSelfIdRef.current || 'local',
+            state,
+          });
+        }
+      },
     });
     return () => {
       engine.setCoopCallbacks(null);
@@ -790,6 +918,7 @@ export default function App() {
     }
     coopNetRef.current?.cleanup();
     coopNetRef.current = null;
+    engineRef.current?.clearCoopGardenSync();
     setCoopRole(null);
     setCoopStatus('idle');
     setCoopStatusDetail('');
@@ -1672,15 +1801,87 @@ export default function App() {
           onBuild={handleBuildFurniture}
           onStartPlace={handleStartPlaceFurniture}
           onPickUpPlaced={handlePickUpFurniture}
+          onEditFurniture={() => engineRef.current?.setEditFurnitureMode(true)}
           onClose={handleCloseBlueprints}
         />
       )}
 
+      {hud.phase === 'playing' && hud.pedestalModalInstanceId && (
+        <PedestalModal
+          instanceId={hud.pedestalModalInstanceId}
+          displayedGear={
+            hud.placedFurniture?.find((p) => p.instanceId === hud.pedestalModalInstanceId)
+              ?.displayGear
+          }
+          backpackGear={hud.backpackGear}
+          readOnly={coopRole === 'guest'}
+          onSelectGear={(instanceId, gearId) =>
+            engineRef.current?.setPedestalGear(instanceId, gearId)
+          }
+          onClose={() => engineRef.current?.setPedestalModalInstanceId(null)}
+        />
+      )}
+
+      {hud.phase === 'playing' &&
+        (hud.zone === 'surface' || hud.zone === 'house') &&
+        !hud.forgeOpen &&
+        !hud.furnaceOpen &&
+        !hud.gemModalOpen &&
+        !hud.backpackOpen &&
+        !hud.raceModalOpen &&
+        !hud.settingsOpen &&
+        !hud.blueprintModalOpen &&
+        !hud.marshmallowModalOpen &&
+        !hud.pedestalModalInstanceId &&
+        !hud.neighborModalOpen && (
+          <FurnitureSidebar
+            open={Boolean(hud.furnitureSidebarOpen)}
+            editMode={Boolean(hud.editFurnitureMode)}
+            currentZone={hud.zone}
+            ownedFurniture={hud.ownedFurniture ?? {}}
+            placedFurniture={(hud.placedFurniture ?? []) as PlacedFurniture[]}
+            readOnly={coopRole === 'guest'}
+            onToggleOpen={(open) => engineRef.current?.setFurnitureSidebarOpen(open)}
+            onToggleEditMode={(enabled) => engineRef.current?.setEditFurnitureMode(enabled)}
+            onOpenBlueprints={() => engineRef.current?.setBlueprintModalOpen(true)}
+            onPlaceNew={handleStartPlaceFurniture}
+            onMovePlaced={(instanceId) =>
+              engineRef.current?.startMovingPlacedFurniture(instanceId)
+            }
+            onRotatePlaced={(instanceId) =>
+              engineRef.current?.rotatePlacedFurnitureInPlace(instanceId)
+            }
+            onPickUpPlaced={handlePickUpFurniture}
+            onMoveStation={(kind: StationKind) =>
+              engineRef.current?.startMovingStation(kind)
+            }
+          />
+        )}
+
       {hud.phase === 'playing' && hud.marshmallowModalOpen && (
         <MarshmallowModal
+          roastingPeers={hud.roastingPeers ?? []}
+          onRoastStateChange={(state) => engineRef.current?.updateLocalRoastState(state)}
           onComplete={handleCompleteMarshmallow}
           onClose={handleCloseMarshmallow}
         />
+      )}
+
+      {hud.phase === 'playing' && hud.seatActive && (
+        <div
+          data-testid="seat-controls"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-2 flex items-center gap-3 border-[#fde68a]/80 bg-[#1f1510]/95"
+        >
+          <span className="font-pixel text-xs text-[#fde68a]">Relaxing...</span>
+          <button
+            type="button"
+            data-testid="stand-up-btn"
+            onClick={() => engineRef.current?.standUpFromSeat()}
+            className="hearth-slot px-3 py-1.5 text-[10px] font-pixel text-[#fef3c7] hover:border-[#fde68a] cursor-pointer"
+          >
+            Stand Up [E]
+          </button>
+        </div>
       )}
 
       {hud.phase === 'playing' && hud.swingActive && (
@@ -1727,14 +1928,34 @@ export default function App() {
         </div>
       )}
 
-      {hud.phase === 'playing' && hud.placingFurnitureId && (
+      {hud.phase === 'playing' && (hud.placingFurnitureId || hud.movingStationKind) && (
         <div
           data-testid="placement-banner"
           className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 hearth-panel px-4 py-2.5 flex flex-wrap items-center justify-center gap-2.5 border-[#4ade80]/80 bg-[#0f1c18]/95"
         >
           <span className="font-pixel text-xs text-[#86efac]">
-            Click or tap garden to place {getFurnitureDef(hud.placingFurnitureId as FurnitureId).name}
+            {hud.movingStationKind
+              ? `Click or tap garden to move ${
+                  hud.movingStationKind === 'raceAltar'
+                    ? 'Race Table'
+                    : hud.movingStationKind === 'furnace'
+                      ? 'Furnace'
+                      : 'Anvil'
+                }`
+              : hud.movingFurnitureId
+                ? `Click or tap to move ${getFurnitureDef(hud.placingFurnitureId as FurnitureId).name}`
+                : `Click or tap to place ${getFurnitureDef(hud.placingFurnitureId as FurnitureId).name}`}
           </span>
+          {hud.placingFurnitureId && !hud.movingStationKind && (
+            <button
+              type="button"
+              data-testid="rotate-place-btn"
+              onClick={() => engineRef.current?.rotatePlacingFurniture()}
+              className="hearth-slot px-2.5 py-1 text-[10px] font-pixel text-[#7dd3fc] border-[#38bdf8]/80 bg-[#0c4a6e]/60 hover:bg-[#075985] cursor-pointer"
+            >
+              Rotate [R]
+            </button>
+          )}
           <button
             type="button"
             data-testid="place-here-btn"

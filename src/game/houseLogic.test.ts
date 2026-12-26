@@ -2,14 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EMPTY_INVENTORY } from './data';
 import {
+  DEFAULT_STATION_POSITIONS,
   FURNITURE_CATALOG,
-  buildFurniture,
+  HOUSE_HEIGHT,
+  HOUSE_WIDTH,
   MARSHMALLOW_TIERS,
+  buildFurniture,
   canPlaceFurnitureAt,
+  canUnlockBlueprint,
+  computeBossStatueBonuses,
   createSwingState,
   findNearestValidFurnitureTile,
+  getEffectiveFurnitureSize,
   getMarshmallowDoneness,
   getMarshmallowHeatRate,
+  getPoolConnections,
   getPoolContainingPoint,
   getPoolWaterRect,
   normalizeHouseState,
@@ -161,5 +168,117 @@ test('marshmallow roasting supports all 9 tiers and proximity-based heating rate
   assert.equal(getMarshmallowDoneness(0.75).perfect, true);
   assert.equal(getMarshmallowDoneness(0.99).id, 'burnt');
 });
+
+test('expanded cottage is 18x14 and furniture rotation swaps footprint dimensions', () => {
+  assert.equal(HOUSE_WIDTH, 18);
+  assert.equal(HOUSE_HEIGHT, 14);
+  assert.deepEqual(getEffectiveFurnitureSize('garden_swing', 0), { tileW: 3, tileH: 2 });
+  assert.deepEqual(getEffectiveFurnitureSize('garden_swing', 1), { tileW: 2, tileH: 3 });
+  assert.deepEqual(getEffectiveFurnitureSize('garden_swing', 2), { tileW: 3, tileH: 2 });
+  assert.deepEqual(getEffectiveFurnitureSize('garden_swing', 3), { tileW: 2, tileH: 3 });
+  assert.deepEqual(getEffectiveFurnitureSize('stone_bench', 1), { tileW: 1, tileH: 2 });
+});
+
+test('adjacent garden pools dynamically connect and remove shared borders', () => {
+  const placed = [
+    { instanceId: 'p1', id: 'garden_pool' as const, tx: 14, ty: 10, zone: 'surface' as const, rotation: 0 as const },
+    { instanceId: 'p2', id: 'garden_pool' as const, tx: 17, ty: 10, zone: 'surface' as const, rotation: 0 as const },
+  ];
+  const c1 = getPoolConnections(placed[0], placed);
+  const c2 = getPoolConnections(placed[1], placed);
+  assert.equal(c1.e, true);
+  assert.equal(c1.w, false);
+  assert.equal(c2.w, true);
+  assert.equal(c2.e, false);
+
+  const r1 = getPoolWaterRect(14, 10, 32, 0, c1);
+  const r2 = getPoolWaterRect(17, 10, 32, 0, c2);
+  // Water edges should meet seamlessly with zero gap
+  assert.equal(r1.x + r1.w, r2.x);
+});
+
+test('boss statues require boss defeat, enforce max 1 built, and grant stat boosts', () => {
+  const stash = { ...EMPTY_INVENTORY(), copper: 50, iron: 50, silver: 50, gold: 50, titanium: 50 };
+  // Cannot unlock without defeating boss
+  const locked = canUnlockBlueprint('statue_mole_king', [], 50000, stash, []);
+  assert.equal(locked.ok, false);
+
+  // Can unlock once defeated
+  const unlocked = unlockBlueprint('statue_mole_king', [], 50000, stash, ['mole_king']);
+  assert.equal(unlocked.ok, true);
+
+  // Build 1 succeeds
+  const b1 = buildFurniture('statue_mole_king', unlocked.nextUnlocked, {}, unlocked.nextGold, []);
+  assert.equal(b1.ok, true);
+  assert.equal(b1.nextOwned.statue_mole_king, 1);
+
+  // Cannot build a second while 1 is owned
+  const b2 = buildFurniture('statue_mole_king', unlocked.nextUnlocked, b1.nextOwned, b1.nextGold, []);
+  assert.equal(b2.ok, false);
+
+  // Cannot build a second while 1 is placed
+  const placed = [
+    { instanceId: 'st1', id: 'statue_mole_king' as const, tx: 12, ty: 10, zone: 'surface' as const },
+    { instanceId: 'st2', id: 'statue_duck' as const, tx: 14, ty: 10, zone: 'surface' as const },
+  ];
+  const b3 = buildFurniture('statue_mole_king', unlocked.nextUnlocked, {}, b1.nextGold, placed);
+  assert.equal(b3.ok, false);
+
+  // Placed boss statues grant nonzero bonuses
+  const bonuses = computeBossStatueBonuses(placed);
+  assert.ok(
+    bonuses.damagePct > 0 ||
+      bonuses.defensePct > 0 ||
+      bonuses.hpPct > 0 ||
+      bonuses.luckPct > 0 ||
+      bonuses.speedPct > 0 ||
+      bonuses.cooldownPct > 0 ||
+      bonuses.gemDamagePct > 0,
+  );
+});
+
+test('normalizeHouseState preserves zone, rotation, displayGear, stationPositions, and defeatedBossKinds', () => {
+  const clean = normalizeHouseState({
+    unlockedBlueprints: ['gear_pedestal'],
+    ownedFurniture: { gear_pedestal: 1 },
+    placedFurniture: [
+      {
+        instanceId: 'ped-1',
+        id: 'gear_pedestal',
+        tx: 5,
+        ty: 4,
+        zone: 'house',
+        rotation: 2,
+        displayGear: {
+          id: 'g-1',
+          name: 'Starblade',
+          category: 'weapon',
+          weaponType: 'sword',
+          tier: 5,
+          isCosmic: true,
+        },
+      },
+    ],
+    stationPositions: {
+      anvil: { tx: 12, ty: 12 },
+      furnace: { tx: 7, ty: 12 },
+      raceAltar: { tx: 4, ty: 10 },
+    },
+    defeatedBossKinds: ['mole_king', 'mole_king', 'duck'],
+  });
+
+  assert.equal(clean.placedFurniture[0].zone, 'house');
+  assert.equal(clean.placedFurniture[0].rotation, 2);
+  assert.equal(clean.placedFurniture[0].displayGear?.name, 'Starblade');
+  assert.deepEqual(clean.stationPositions.anvil, { tx: 12, ty: 12 });
+  assert.deepEqual(clean.stationPositions.furnace, { tx: 7, ty: 12 });
+  assert.deepEqual(clean.stationPositions.raceAltar, { tx: 4, ty: 10 });
+  assert.deepEqual(clean.defeatedBossKinds, ['mole_king', 'duck']);
+
+  // Missing stationPositions fall back cleanly to defaults
+  const fallback = normalizeHouseState({});
+  assert.deepEqual(fallback.stationPositions, DEFAULT_STATION_POSITIONS);
+});
+
 
 

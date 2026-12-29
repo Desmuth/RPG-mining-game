@@ -1,6 +1,23 @@
-import React from 'react';
-import { Volume2, VolumeX, Pause, Settings, Lock, Backpack, Wind, Zap, Users } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Volume2,
+  VolumeX,
+  Pause,
+  Settings,
+  Lock,
+  Backpack,
+  Wind,
+  Zap,
+  Users,
+  Flag,
+  Swords,
+  Menu,
+  Sparkles,
+  ShoppingBag,
+  Crown,
+} from 'lucide-react';
 import { GEMS, LEVELS_PER_REGION, ORES, ORE_ORDER, getLevelInRegion } from '../game/data';
+import { getPassLevelFromQp } from '../game/tribeLogic';
 import {
   FURNACE_UNLOCK_DEPTH,
   GEM_SYSTEM_UNLOCK_DEPTH,
@@ -36,7 +53,10 @@ interface GameHudProps {
   onOpenFurnace: () => void;
   onOpenGems: () => void;
   onOpenRaces: () => void;
+  onOpenTribes: () => void;
   onOpenCoop: () => void;
+  onOpenSkins: () => void;
+  onOpenCoalShop: () => void;
   coopTeamSize?: number;
   onOpenBackpack: () => void;
   onOpenSettings: () => void;
@@ -56,13 +76,36 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenFurnace,
   onOpenGems,
   onOpenRaces,
+  onOpenTribes,
   onOpenCoop,
+  onOpenSkins,
+  onOpenCoalShop,
   coopTeamSize = 1,
   onOpenBackpack,
   onOpenSettings,
   onToggleMute,
   onPause,
 }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const weapon = hud.weapon;
   const pickaxe = hud.pickaxe;
@@ -335,24 +378,168 @@ export const GameHud: React.FC<GameHudProps> = ({
           {isTouchDevice && oreStrip}
         </div>
 
+        {/* Center War Scoreboard */}
+        {hud.zone === 'war' && hud.tribeId && (
+          <div
+            data-testid="war-scoreboard"
+            className="hearth-panel px-3 py-2 flex items-center gap-3 pointer-events-auto border-[#f87171]/80 bg-[#1a100e]/95 shrink-0"
+          >
+            <div className="flex items-center gap-1.5 font-pixel text-xs">
+              <Swords className="w-3.5 h-3.5 text-[#fde047]" />
+              <span className="text-[#f87171]">
+                RED {hud.tribeId === 'red' ? (hud.warAlliesAlive ?? 0) : (hud.warEnemiesAlive ?? 0)}
+              </span>
+              <span className="text-[#e7ded3]/60">vs</span>
+              <span className="text-[#60a5fa]">
+                {hud.tribeId === 'blue' ? (hud.warAlliesAlive ?? 0) : (hud.warEnemiesAlive ?? 0)} BLUE
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="hud-leave-war-btn"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRopeHome();
+              }}
+              className="hearth-slot px-2 py-1 text-[10px] font-pixel text-[#fef3c7] hover:border-[#f87171] cursor-pointer whitespace-nowrap"
+            >
+              Leave [Q]
+            </button>
+          </div>
+        )}
+
         {/* Top-Right Utility Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
-          {!hud.forgeOpen && !hud.furnaceOpen && !hud.gemModalOpen && !hud.backpackOpen && !hud.raceModalOpen && (
+          {!hud.forgeOpen &&
+            !hud.furnaceOpen &&
+            !hud.gemModalOpen &&
+            !hud.backpackOpen &&
+            !hud.raceModalOpen &&
+            !hud.tribeModalOpen &&
+            !hud.coalShopOpen &&
+            !hud.skinsModalOpen && (
             <>
-              <button
-                type="button"
-                data-testid="hud-coop-btn"
-                tabIndex={-1}
-                title="Team Co-op (Mine Together, Watch Forging, Trade)"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onOpenCoop();
-                }}
-                className="hearth-panel px-2 py-2 sm:px-2.5 sm:py-2.5 text-[11px] sm:text-xs font-pixel text-[#7dd3fc] hover:border-[#38bdf8] transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1"
-              >
-                <Users className="w-3.5 h-3.5 shrink-0" />
-                <span>{coopTeamSize > 1 ? `Team ${coopTeamSize}/4` : 'Team'}</span>
-              </button>
+              <div className="relative" ref={menuRef}>
+                <button
+                  type="button"
+                  data-testid="hud-menu-btn"
+                  tabIndex={-1}
+                  title="Open Menu (Tribes, Team, Races, Skins & Gacha, Coal Shop)"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setMenuOpen((prev) => !prev);
+                  }}
+                  className={`hearth-panel px-2.5 py-2 sm:px-3 sm:py-2.5 text-[11px] sm:text-xs font-pixel transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                    menuOpen
+                      ? 'border-[#fde047] text-[#fde047]'
+                      : 'text-[#f5efe6] hover:border-[#f59e0b]'
+                  }`}
+                >
+                  <Menu className="w-3.5 h-3.5 shrink-0" />
+                  <span>Menu</span>
+                </button>
+
+                {menuOpen && (
+                  <div
+                    data-testid="hud-menu-popover"
+                    className="absolute right-0 mt-1.5 w-52 hearth-panel p-1.5 flex flex-col gap-1 z-30 border-2 border-[#7c5335] bg-[#161014]"
+                  >
+                    <button
+                      type="button"
+                      data-testid="hud-tribes-btn"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenTribes();
+                      }}
+                      className="w-full px-2.5 py-2 text-left text-xs font-pixel flex items-center justify-between gap-2 border border-transparent hover:border-[#facc15]/70 hover:bg-[#241b1e] cursor-pointer"
+                    >
+                      <span
+                        className={`flex items-center gap-2 ${
+                          hud.tribeId === 'red'
+                            ? 'text-[#fca5a5]'
+                            : hud.tribeId === 'blue'
+                              ? 'text-[#93c5fd]'
+                              : 'text-[#fde047]'
+                        }`}
+                      >
+                        <Flag className="w-3.5 h-3.5 shrink-0" />
+                        Tribes
+                      </span>
+                      <span className="text-[10px] text-[#cbd5e1]">
+                        {hud.tribeId ? `Lv ${getPassLevelFromQp(hud.tribeQp ?? 0)}` : 'Join'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="hud-coop-btn"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenCoop();
+                      }}
+                      className="w-full px-2.5 py-2 text-left text-xs font-pixel flex items-center justify-between gap-2 border border-transparent hover:border-[#38bdf8]/70 hover:bg-[#241b1e] text-[#7dd3fc] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Users className="w-3.5 h-3.5 shrink-0" />
+                        Team
+                      </span>
+                      {coopTeamSize > 1 && (
+                        <span className="text-[10px] text-[#bae6fd]">{coopTeamSize}/4</span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="hud-races-btn"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenRaces();
+                      }}
+                      className="w-full px-2.5 py-2 text-left text-xs font-pixel flex items-center gap-2 border border-transparent hover:border-[#e879f9]/70 hover:bg-[#241b1e] text-[#f5d0fe] cursor-pointer"
+                    >
+                      <Crown className="w-3.5 h-3.5 shrink-0" />
+                      <span>Races</span>
+                    </button>
+
+                    <div className="h-[1px] bg-[#3a302c] my-0.5" />
+
+                    <button
+                      type="button"
+                      data-testid="hud-skins-btn"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenSkins();
+                      }}
+                      className="w-full px-2.5 py-2 text-left text-xs font-pixel flex items-center justify-between gap-2 border border-transparent hover:border-[#67e8f9]/70 hover:bg-[#241b1e] text-[#67e8f9] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        Skins &amp; Gacha
+                      </span>
+                      {(hud.gachaCoins ?? 0) > 0 && (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-[#422006] border border-[#facc15]/70 text-[#fde047]">
+                          {hud.gachaCoins}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="hud-coal-shop-btn"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenCoalShop();
+                      }}
+                      className="w-full px-2.5 py-2 text-left text-xs font-pixel flex items-center gap-2 border border-transparent hover:border-[#fbbf24]/70 hover:bg-[#241b1e] text-[#fbbf24] cursor-pointer"
+                    >
+                      <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                      <span>Coal Shop</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 data-testid="hud-backpack-btn"
@@ -374,21 +561,11 @@ export const GameHud: React.FC<GameHudProps> = ({
             !hud.furnaceOpen &&
             !hud.gemModalOpen &&
             !hud.backpackOpen &&
-            !hud.raceModalOpen && (
+            !hud.raceModalOpen &&
+            !hud.tribeModalOpen &&
+            !hud.coalShopOpen &&
+            !hud.skinsModalOpen && (
               <>
-                <button
-                  type="button"
-                  data-testid="hud-races-btn"
-                  tabIndex={-1}
-                  title="Open Race Altar (Roll & Equip up to 3 Races)"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onOpenRaces();
-                  }}
-                  className="hearth-panel px-2.5 py-2 sm:px-3 sm:py-2.5 text-[11px] sm:text-xs font-pixel text-[#f5d0fe] hover:border-[#e879f9] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  Races
-                </button>
                 <button
                   type="button"
                   data-testid="hud-gems-btn"

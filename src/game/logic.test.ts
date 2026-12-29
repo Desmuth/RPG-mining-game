@@ -169,7 +169,8 @@ test('deeper regions unlock higher-tier ore mixtures and stronger monsters', () 
       for (const d of ore.drops) r1OreIds.add(d.oreId);
     }
   }
-  assert.ok(r1OreIds.has('copper') && r1OreIds.has('coal'));
+  assert.ok(r1OreIds.has('copper'));
+  assert.ok(!r1OreIds.has('coal'), 'fuel (coal) must no longer drop in caves');
   assert.ok(!r1OreIds.has('mythril'));
 
   // Across several deep floors, high-tier ores unlock but remain rare compared to bedrock ores

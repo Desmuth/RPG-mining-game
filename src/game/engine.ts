@@ -67,6 +67,61 @@ import {
   type PoolRipple,
 } from './houseRender';
 import {
+  WAR_DEFEAT_BASE_QP_PENALTY,
+  WAR_VICTORY_BASE_QP,
+  advanceMissionProgress,
+  applyWarOutcome,
+  claimMissionReward,
+  claimPassLevel,
+  createGemFromPassReward,
+  createInitialTribeState,
+  ensureTribeMissionsFresh,
+  getMatchingWeaponsForMission,
+  getUnclaimedPassLevels,
+  joinTribe,
+  normalizeTribeState,
+  type TribeId,
+  type TribeMissionKind,
+  type TribeState,
+  type TribalPassReward,
+  type WarResultSummary,
+} from './tribeLogic';
+import {
+  getWarExitPortal,
+  getWarSpawnPoint,
+  isWarPointBlocked,
+  renderWarMap,
+  renderWarNpc,
+  spawnWarBattle,
+  type WarNpc,
+} from './tribeWar';
+import {
+  addOwnedSkin,
+  buyFuelFromShop,
+  createDefaultFuelInventory,
+  createInitialSkinsState,
+  drawMajorSkinVfx,
+  drawPlayerSkinOverlays,
+  equipSkinOnState,
+  formatSeasonCountdown,
+  getActiveSeason,
+  getActiveVfxList,
+  getFuelTierDef,
+  getSkinDef,
+  normalizeFuelInventory,
+  normalizeSkinsState,
+  redeemGachaCoins,
+  rollSkinGachaOnce,
+  unequipSkinSlotOnState,
+  weaponTypeToSkinSlot,
+  type FuelInventory,
+  type FuelTier,
+  type GachaExchangeMethod,
+  type GachaPullResult,
+  type SkinSlot,
+  type SkinsState,
+} from './seasonsAndSkins';
+import {
   MAX_EQUIPPED_RACES,
   RACE_ROLL_COST,
   RACES,
@@ -372,6 +427,9 @@ export interface SaveData {
   ownedFurniture?: Partial<Record<FurnitureId, number>>;
   placedFurniture?: PlacedFurniture[];
   stationPositions?: StationPositions;
+  tribeState?: TribeState;
+  fuelInventory?: FuelInventory;
+  skinsState?: SkinsState;
   weapon: ForgedGearItem;
   pickaxe: ForgedGearItem;
   armor: ForgedGearItem;
@@ -500,7 +558,29 @@ export class GameEngine {
   } | null = null;
   private poolRipples: PoolRipple[] = [];
   private poolRippleSpawnTimer = 0;
+  private swingSyncAccum = 0;
   private nextFurnitureSeq = 1;
+  // Two Tribes (Red / Blue), 100-Lv Pass, Daily/Weekly Missions & Tribe War Map
+  private tribeModalOpen = false;
+  private coalShopOpen = false;
+  private skinsModalOpen = false;
+  private fuelInventory: FuelInventory = createDefaultFuelInventory();
+  private skinsState: SkinsState = createInitialSkinsState();
+  private tribeState: TribeState = createInitialTribeState();
+  private warNpcs: WarNpc[] = [];
+  private warProjectiles: Array<{
+    id: number;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    damage: number;
+    tribe: TribeId;
+    life: number;
+    color: string;
+  }> = [];
+  private warResult: WarResultSummary | null = null;
+  private warEnemiesDefeated = 0;
   private spaceStarSeeds: Array<{ x: number; y: number; s: number; c: string; p: number }> = [];
   private amethystOrbs: AmethystOrb[] = [];
   private amethystShrapnels: AmethystShrapnel[] = [];
@@ -1372,6 +1452,9 @@ export class GameEngine {
       this.furnaceOpen = false;
       this.gemModalOpen = false;
       this.backpackOpen = false;
+      this.coalShopOpen = false;
+      this.skinsModalOpen = false;
+      this.tribeModalOpen = false;
     }
     this.keysHeld.clear();
     this.mouseDown = false;
@@ -1712,6 +1795,9 @@ export class GameEngine {
       this.forgeOpen = false;
       this.gemModalOpen = false;
       this.backpackOpen = false;
+      this.coalShopOpen = false;
+      this.skinsModalOpen = false;
+      this.tribeModalOpen = false;
     }
     this.keysHeld.clear();
     this.mouseDown = false;
@@ -1730,6 +1816,9 @@ export class GameEngine {
       this.forgeOpen = false;
       this.furnaceOpen = false;
       this.backpackOpen = false;
+      this.coalShopOpen = false;
+      this.skinsModalOpen = false;
+      this.tribeModalOpen = false;
     }
     this.keysHeld.clear();
     this.mouseDown = false;
@@ -1749,6 +1838,9 @@ export class GameEngine {
       this.furnaceOpen = false;
       this.gemModalOpen = false;
       this.neighborModalOpen = false;
+      this.coalShopOpen = false;
+      this.skinsModalOpen = false;
+      this.tribeModalOpen = false;
     }
     this.keysHeld.clear();
     this.mouseDown = false;
@@ -1936,6 +2028,9 @@ export class GameEngine {
       this.blueprintModalOpen = false;
       this.neighborModalOpen = false;
       this.settingsOpen = false;
+      this.coalShopOpen = false;
+      this.skinsModalOpen = false;
+      this.tribeModalOpen = false;
     }
     this.keysHeld.clear();
     this.mouseDown = false;
@@ -3240,7 +3335,461 @@ export class GameEngine {
       this.exitSpaceship();
     } else if (this.phase === 'playing' && this.zone === 'dungeon') {
       this.exitSecretDungeon();
+    } else if (this.phase === 'playing' && this.zone === 'war') {
+      this.exitTribeWar();
     }
+  }
+
+  public setTribeModalOpen(open: boolean): void {
+    if (open) {
+      this.tribeState = ensureTribeMissionsFresh(this.tribeState);
+      this.forgeOpen = false;
+      this.furnaceOpen = false;
+      this.gemModalOpen = false;
+      this.backpackOpen = false;
+      this.raceModalOpen = false;
+      this.blueprintModalOpen = false;
+      this.marshmallowModalOpen = false;
+      this.neighborModalOpen = false;
+      this.coalShopOpen = false;
+      this.skinsModalOpen = false;
+      this.settingsOpen = false;
+    }
+    this.tribeModalOpen = open;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public setCoalShopOpen(open: boolean): void {
+    if (open) {
+      this.forgeOpen = false;
+      this.furnaceOpen = false;
+      this.gemModalOpen = false;
+      this.backpackOpen = false;
+      this.raceModalOpen = false;
+      this.blueprintModalOpen = false;
+      this.tribeModalOpen = false;
+      this.skinsModalOpen = false;
+      this.marshmallowModalOpen = false;
+      this.neighborModalOpen = false;
+      this.settingsOpen = false;
+    }
+    this.coalShopOpen = open;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public buyFuelTier(tier: FuelTier, qty = 1): boolean {
+    const res = buyFuelFromShop(this.gold, this.fuelInventory, tier, qty);
+    if (!res.ok) {
+      this.showToast(res.reason ?? 'Not enough gold!');
+      return false;
+    }
+    this.gold = res.nextGold;
+    this.fuelInventory = res.nextFuelInv;
+    if (tier === 1) {
+      this.stash = { ...this.stash, coal: this.fuelInventory[1] };
+    }
+    sound.playPickup();
+    const def = getFuelTierDef(tier);
+    this.showToast(`Bought ${qty}× ${def.name} (-${res.cost}G)`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public setSkinsModalOpen(open: boolean): void {
+    if (open) {
+      this.forgeOpen = false;
+      this.furnaceOpen = false;
+      this.gemModalOpen = false;
+      this.backpackOpen = false;
+      this.raceModalOpen = false;
+      this.blueprintModalOpen = false;
+      this.tribeModalOpen = false;
+      this.coalShopOpen = false;
+      this.marshmallowModalOpen = false;
+      this.neighborModalOpen = false;
+      this.settingsOpen = false;
+    }
+    this.skinsModalOpen = open;
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public equipSkin(skinId: string): void {
+    const next = equipSkinOnState(this.skinsState, skinId);
+    if (next === this.skinsState) return;
+    this.skinsState = next;
+    const def = getSkinDef(skinId);
+    sound.playPickup();
+    if (def) this.showToast(`Equipped ${def.name}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public unequipSkinSlot(slot: SkinSlot): void {
+    const next = unequipSkinSlotOnState(this.skinsState, slot);
+    if (next === this.skinsState) return;
+    this.skinsState = next;
+    sound.playPickup();
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public redeemGachaCoin(method: GachaExchangeMethod, qty = 1): boolean {
+    const res = redeemGachaCoins(method, qty, {
+      gold: this.gold,
+      essences: this.essences,
+      gemFragments: this.gemFragments,
+      gachaCoins: this.skinsState.gachaCoins,
+    });
+    if (!res.ok) {
+      this.showToast(res.reason ?? 'Not enough resources!');
+      return false;
+    }
+    this.gold = res.gold;
+    this.essences = res.essences;
+    this.gemFragments = res.gemFragments;
+    this.skinsState = { ...this.skinsState, gachaCoins: res.gachaCoins };
+    sound.playSparklingOreFound();
+    this.showToast(`Redeemed ${qty} Gacha Coin${qty > 1 ? 's' : ''}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public rollSkinGacha(count = 1): GachaPullResult[] {
+    const results: GachaPullResult[] = [];
+    const activeSeason = getActiveSeason();
+    const safeCount = Math.max(1, Math.min(10, Math.floor(count)));
+    for (let i = 0; i < safeCount; i++) {
+      const res = rollSkinGachaOnce(this.skinsState, activeSeason.id);
+      if (!res.ok || !res.result) {
+        if (i === 0) this.showToast(res.reason ?? 'Need a Gacha Coin!');
+        break;
+      }
+      this.skinsState = res.nextState;
+      const r = res.result;
+      if (r.goldAmount) this.gold += r.goldAmount;
+      if (r.essenceAmount) {
+        this.essences += r.essenceAmount;
+        this.stats.essencesCollected += r.essenceAmount;
+      }
+      if (r.fragmentAmount) this.gemFragments += r.fragmentAmount;
+      results.push(r);
+    }
+    if (results.length > 0) {
+      const hasMajor = results.some((r) => r.kind === 'major_skin' && !r.isDuplicate);
+      const hasMinor = results.some((r) => r.kind === 'minor_skin' && !r.isDuplicate);
+      if (hasMajor) sound.playCosmicChime();
+      else if (hasMinor) sound.playSparklingOreFound();
+      else sound.playPickup();
+      this.saveToStorage();
+      this.hudDirty = true;
+      this.pushHud(true);
+    }
+    return results;
+  }
+
+  public chooseTribe(tribeId: TribeId): boolean {
+    const next = joinTribe(this.tribeState, tribeId);
+    if (next === this.tribeState) return false;
+    this.tribeState = next;
+    sound.playCosmicChime();
+    this.showToast(
+      tribeId === 'red'
+        ? 'Joined Crimson Ember Clan! Daily & Weekly missions unlocked.'
+        : 'Joined Sapphire Tide Clan! Daily & Weekly missions unlocked.',
+    );
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  private advanceTribeMission(kind: TribeMissionKind, amount = 1): void {
+    if (!this.tribeState.tribeId || amount <= 0) return;
+    const res = advanceMissionProgress(this.tribeState, kind, amount);
+    if (res.nextState !== this.tribeState) {
+      this.tribeState = res.nextState;
+      if (res.completedTitles.length > 0) {
+        this.showToast(`Tribe Mission Ready: ${res.completedTitles[0]}!`);
+      }
+      this.hudDirty = true;
+    }
+  }
+
+  public claimTribeMission(missionId: string): boolean {
+    const res = claimMissionReward(this.tribeState, missionId);
+    if (!res.ok) return false;
+    this.tribeState = res.nextState;
+    if (res.goldGained > 0) this.gold += res.goldGained;
+    sound.playSparklingOreFound();
+    this.showToast(`Mission complete! +${res.qpGained} QP${res.goldGained > 0 ? ` · +${res.goldGained}G` : ''}`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public handoverTribeMission(missionId: string, weaponIndex?: number): boolean {
+    const allMissions = [
+      ...this.tribeState.dailyMissions,
+      ...this.tribeState.weeklyMissions,
+    ];
+    const mission = allMissions.find((m) => m.id === missionId);
+    if (!mission || mission.claimed) return false;
+
+    if (mission.kind === 'handover_ore' && mission.oreId) {
+      const need = mission.target;
+      const have = this.stash[mission.oreId] ?? 0;
+      if (have < need) {
+        this.showToast(`Need ${need} ${ORES[mission.oreId].shortName} in stash.`);
+        return false;
+      }
+      this.stash = { ...this.stash, [mission.oreId]: have - need };
+    } else if (mission.kind === 'handover_essence') {
+      if (this.essences < mission.target) {
+        this.showToast(`Need ${mission.target} Essences.`);
+        return false;
+      }
+      this.essences -= mission.target;
+    } else if (mission.kind === 'handover_gold') {
+      if (this.gold < mission.target) {
+        this.showToast(`Need ${mission.target}G.`);
+        return false;
+      }
+      this.gold -= mission.target;
+    } else if (mission.kind === 'handover_weapon') {
+      const matches = getMatchingWeaponsForMission(mission, this.backpackGear);
+      const chosen =
+        weaponIndex !== undefined
+          ? matches.find((m) => m.index === weaponIndex) ?? matches[0]
+          : matches[0];
+      if (!chosen) {
+        this.showToast(`Forge a spare Tier ${mission.minWeaponTier ?? 1}+ weapon in your Backpack first!`);
+        return false;
+      }
+      this.backpackGear = this.backpackGear.filter((_, i) => i !== chosen.index);
+      this.showToast(`Handed over ${chosen.item.name}!`);
+    } else {
+      return false;
+    }
+
+    // Mark mission progress complete and immediately claim its reward
+    const markComplete = (m: typeof mission) =>
+      m.id === missionId ? { ...m, progress: m.target } : m;
+    const preClaimState: TribeState = {
+      ...this.tribeState,
+      dailyMissions: this.tribeState.dailyMissions.map(markComplete),
+      weeklyMissions: this.tribeState.weeklyMissions.map(markComplete),
+    };
+    const res = claimMissionReward(preClaimState, missionId);
+    if (res.ok) {
+      this.tribeState = res.nextState;
+      if (res.goldGained > 0) this.gold += res.goldGained;
+      sound.playSparklingOreFound();
+      this.showToast(`Turned in! +${res.qpGained} QP${res.goldGained > 0 ? ` · +${res.goldGained}G` : ''}`);
+    }
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  private applyPassRewardToInventory(reward: TribalPassReward): void {
+    if (reward.kind === 'gold') {
+      this.gold += reward.amount;
+    } else if (reward.kind === 'essence') {
+      this.essences += reward.amount;
+      this.stats.essencesCollected += reward.amount;
+    } else if (reward.kind === 'gem_fragment') {
+      this.gemFragments += reward.amount;
+    } else if (reward.kind === 'gacha_coin') {
+      this.skinsState = {
+        ...this.skinsState,
+        gachaCoins: this.skinsState.gachaCoins + reward.amount,
+      };
+    } else if (reward.kind === 'skin') {
+      this.skinsState = addOwnedSkin(this.skinsState, reward.skinId);
+    } else if (reward.kind === 'ore') {
+      this.stash = {
+        ...this.stash,
+        [reward.oreId]: (this.stash[reward.oreId] ?? 0) + reward.amount,
+      };
+    } else if (reward.kind === 'gem') {
+      this.gems = [...this.gems, createGemFromPassReward(reward.gemType, reward.level, reward.evolved)];
+      this.stats.gemsFound += 1;
+    } else if (reward.kind === 'gear') {
+      this.backpackGear = [...this.backpackGear, this.normalizeGearItem({ ...reward.item })];
+    }
+  }
+
+  public claimTribePassLevel(level: number): boolean {
+    const res = claimPassLevel(this.tribeState, level);
+    if (!res.ok || !res.reward) return false;
+    this.tribeState = res.nextState;
+    this.applyPassRewardToInventory(res.reward);
+    sound.playCosmicChime();
+    this.showToast(`Claimed Pass Lv ${level}: ${res.reward.label}!`);
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public claimAllTribePassLevels(): number {
+    const unclaimed = getUnclaimedPassLevels(this.tribeState);
+    if (unclaimed.length === 0) return 0;
+    let count = 0;
+    for (const lv of unclaimed) {
+      const res = claimPassLevel(this.tribeState, lv);
+      if (res.ok && res.reward) {
+        this.tribeState = res.nextState;
+        this.applyPassRewardToInventory(res.reward);
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      sound.playCosmicChime();
+      this.showToast(`Claimed ${count} Tribal Pass reward${count > 1 ? 's' : ''}!`);
+      this.saveToStorage();
+      this.hudDirty = true;
+      this.pushHud(true);
+    }
+    return count;
+  }
+
+  public enterTribeWar(): boolean {
+    if (!this.tribeState.tribeId) {
+      this.showToast('Join Red or Blue Tribe first!');
+      this.setTribeModalOpen(true);
+      return false;
+    }
+    const playerTribe = this.tribeState.tribeId;
+    this.tribeModalOpen = false;
+    this.warResult = null;
+    this.zone = 'war';
+    this.mapCacheDirty = true;
+    this.caveGrid = null;
+    this.ores = [];
+    this.enemies = [];
+    this.pickups = [];
+    this.projectiles = [];
+    this.warProjectiles = [];
+    this.hazards = [];
+    this.lightningArcs = [];
+    this.seatState = null;
+    this.swingState = null;
+
+    const power = computeEquippedPowerLevel(this.weapon, this.pickaxe, this.armor);
+    this.warNpcs = spawnWarBattle(playerTribe, Math.max(1, Math.round(power * 0.45)), this.nextEntityId);
+    this.nextEntityId += this.warNpcs.length + 1;
+    this.warEnemiesDefeated = 0;
+
+    const spawn = getWarSpawnPoint(playerTribe);
+    this.px = spawn.x;
+    this.py = spawn.y;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.pFacing = playerTribe === 'red' ? 1 : -1;
+    this.camX = this.px;
+    this.camY = this.py;
+    this.syncPlayerMaxHp(true);
+    this.hp = this.maxHp;
+    this.invulnTimer = 0.8;
+    this.activeTool = 'weapon';
+    sound.playTransition();
+    this.showToast(
+      playerTribe === 'red'
+        ? 'Tribe War! Push east with Crimson Ember allies!'
+        : 'Tribe War! Push west with Sapphire Tide allies!',
+    );
+    this.hudDirty = true;
+    this.pushHud(true);
+    return true;
+  }
+
+  public exitTribeWar(): void {
+    this.warNpcs = [];
+    this.warProjectiles = [];
+    this.warResult = null;
+    this.enterSurface(true);
+    this.showToast('Returned safely from the Tribe War.');
+    this.hudDirty = true;
+    this.pushHud(true);
+  }
+
+  public dismissWarResult(action: 'garden' | 'rematch'): void {
+    this.warResult = null;
+    if (action === 'rematch') {
+      this.enterTribeWar();
+    } else {
+      this.exitTribeWar();
+    }
+  }
+
+  private finishWarBattle(victory: boolean): void {
+    if (this.warResult || !this.tribeState.tribeId) return;
+    const playerTribe = this.tribeState.tribeId;
+    const alliesSurvived = this.warNpcs.filter(
+      (n) => n.tribe === playerTribe && n.hp > 0 && n.state !== 'ko',
+    ).length;
+    const rewardScale = 1 + this.warEnemiesDefeated * 0.08 + alliesSurvived * 0.05;
+    const goldReward = victory ? Math.round(95 * rewardScale) : 0;
+    const essenceReward = victory ? Math.round(8 + alliesSurvived * 2) : 0;
+    const gemFragmentReward = victory ? Math.round(14 + this.warEnemiesDefeated * 3) : 0;
+    const bonusOreId: OreId =
+      this.stats.maxDepthReached >= 12 ? 'titanium' : this.stats.maxDepthReached >= 6 ? 'gold' : 'iron';
+    const bonusOreAmt = victory ? Math.max(3, Math.round(4 + alliesSurvived)) : 0;
+
+    if (victory) {
+      this.gold += goldReward;
+      this.essences += essenceReward;
+      this.stats.essencesCollected += essenceReward;
+      this.gemFragments += gemFragmentReward;
+      this.stash = {
+        ...this.stash,
+        [bonusOreId]: (this.stash[bonusOreId] ?? 0) + bonusOreAmt,
+      };
+      sound.playCosmicChime();
+    } else {
+      sound.playPlayerHurt();
+    }
+
+    const victoryQp = WAR_VICTORY_BASE_QP + alliesSurvived * 8;
+    const res = applyWarOutcome(this.tribeState, victory, victoryQp, WAR_DEFEAT_BASE_QP_PENALTY);
+    this.tribeState = res.nextState;
+    this.warResult = {
+      victory,
+      tribeId: playerTribe,
+      qpDelta: res.qpDelta,
+      goldReward,
+      essenceReward,
+      gemFragmentReward,
+      oreReward: victory ? { oreId: bonusOreId, amount: bonusOreAmt } : undefined,
+      enemiesDefeated: this.warEnemiesDefeated,
+      alliesSurvived,
+      newLevel: res.newLevel,
+      leveledUp: res.leveledUp,
+    };
+    this.hp = Math.max(1, this.maxHp);
+    this.keysHeld.clear();
+    this.mouseDown = false;
+    this.saveToStorage();
+    this.hudDirty = true;
+    this.pushHud(true);
   }
 
   public smeltAlloyAtFurnace(selectedOres: OreId[]): ForgedAlloy | null {
@@ -3248,11 +3797,18 @@ export class GameEngine {
       this.showToast(`Alloy Furnace unlocks at Depth ${FURNACE_UNLOCK_DEPTH}!`);
       return null;
     }
-    const res = smeltAlloy(this.stash, selectedOres);
-    if (!res) return null;
+    const res = smeltAlloy(this.stash, selectedOres, undefined, this.fuelInventory);
+    if (!res) {
+      this.showToast('Missing required ores or high enough Fuel Level! Visit Coal Shop.');
+      return null;
+    }
     this.stash = res.nextStash;
+    if (res.nextFuelInv) {
+      this.fuelInventory = res.nextFuelInv;
+    }
     this.alloys = [...this.alloys, res.alloy];
     this.stats.alloysSmelted += 1;
+    this.advanceTribeMission('smelt_alloys', 1);
     sound.playForgeHammer();
     this.spawnBurst(
       this.getActiveStationPositions().furnace.tx * TILE_SIZE + 16,
@@ -3285,6 +3841,7 @@ export class GameEngine {
 
   public recordForgeComplete(item: ForgedGearItem, equipImmediately: boolean): void {
     this.stats.itemsForged += 1;
+    this.advanceTribeMission('forge_items', 1);
     sound.playForgeHammer();
     this.spawnBurst(
       this.getActiveStationPositions().anvil.tx * TILE_SIZE + 16,
@@ -3727,6 +4284,11 @@ export class GameEngine {
       gemsFound: 0,
     };
     this.lastDeathLostOres = 0;
+    this.tribeState = createInitialTribeState();
+    this.tribeModalOpen = false;
+    this.warNpcs = [];
+    this.warProjectiles = [];
+    this.warResult = null;
     if (persist) {
       this.saveToStorage();
     }
@@ -3738,6 +4300,9 @@ export class GameEngine {
     this.caveGrid = null;
     this.ores = [];
     this.enemies = [];
+    this.warNpcs = [];
+    this.warProjectiles = [];
+    this.warResult = null;
     this.pickups = [];
     this.projectiles = [];
     this.lightningArcs = [];
@@ -4437,12 +5002,28 @@ export class GameEngine {
       this.gemModalOpen ||
       this.backpackOpen ||
       this.blueprintModalOpen ||
+      this.tribeModalOpen ||
+      this.coalShopOpen ||
+      this.skinsModalOpen ||
+      Boolean(this.warResult) ||
       this.pedestalModalInstanceId ||
       this.marshmallowModalOpen ||
       this.seatState ||
       this.swingState ||
       this.isPlacingOrMovingActive()
     ) {
+      return null;
+    }
+
+    if (this.zone === 'war' && this.tribeState.tribeId) {
+      const portal = getWarExitPortal(this.tribeState.tribeId);
+      if (Math.hypot(this.px - portal.x, this.py - portal.y) < 58) {
+        return {
+          id: 'war_portal',
+          label: 'Return to Garden',
+          keyHint: 'E',
+        };
+      }
       return null;
     }
 
@@ -4748,6 +5329,14 @@ export class GameEngine {
 
   public interact(): void {
     if (this.phase !== 'playing') return;
+
+    if (this.zone === 'war' && this.tribeState.tribeId) {
+      const portal = getWarExitPortal(this.tribeState.tribeId);
+      if (Math.hypot(this.px - portal.x, this.py - portal.y) < 58) {
+        this.exitTribeWar();
+      }
+      return;
+    }
 
     if (this.zone === 'surface') {
       const nearbyCosmic = this.getNearestCosmicDrop();
@@ -5128,6 +5717,10 @@ export class GameEngine {
       this.backpackOpen ||
       this.raceModalOpen ||
       this.blueprintModalOpen ||
+      this.tribeModalOpen ||
+      this.coalShopOpen ||
+      this.skinsModalOpen ||
+      Boolean(this.warResult) ||
       this.marshmallowModalOpen ||
       this.neighborModalOpen ||
       this.settingsOpen
@@ -5208,16 +5801,20 @@ export class GameEngine {
         this.showToast(`WHOA! FULL 360° LOOP ×${this.swingState.fullLoops}!`);
         this.hudDirty = true;
       }
-      if (this.coopTeamSize > 1 && Math.random() < dt * 8) {
-        const localName = this.coopMembers.find((m) => m.id === this.coopLocalId)?.name || 'Player';
-        this.coopCallbacks?.onSwingState?.({
-          instanceId: this.swingState.instanceId,
-          peerId: this.coopLocalId,
-          peerName: localName,
-          angle: this.swingState.angle,
-          omega: this.swingState.omega,
-          fullLoops: this.swingState.fullLoops,
-        });
+      if (this.coopTeamSize > 1) {
+        this.swingSyncAccum += dt;
+        if (this.swingSyncAccum >= 0.065) {
+          this.swingSyncAccum = 0;
+          const localName = this.coopMembers.find((m) => m.id === this.coopLocalId)?.name || 'Player';
+          this.coopCallbacks?.onSwingState?.({
+            instanceId: this.swingState.instanceId,
+            peerId: this.coopLocalId,
+            peerName: localName,
+            angle: this.swingState.angle,
+            omega: this.swingState.omega,
+            fullLoops: this.swingState.fullLoops,
+          });
+        }
       }
       if (Math.random() < dt * 10) {
         this.hudDirty = true;
@@ -5414,6 +6011,10 @@ export class GameEngine {
         this.exitHouse();
         return;
       }
+    }
+
+    if (this.zone === 'war') {
+      this.updateWarBattle(dt);
     }
 
     if (this.isCombatZone()) {
@@ -5852,6 +6453,7 @@ export class GameEngine {
       enemy.koTimer = 0.3;
       enemy.hasToken = false;
       this.stats.monstersDefeated += 1;
+      this.advanceTribeMission('kill_monsters', 1);
       this.dropMonsterLoot(enemy);
       this.hudDirty = true;
     }
@@ -6114,7 +6716,28 @@ export class GameEngine {
       }
     }
 
-    // 2. Check Enemies
+    // 2. Check Tribe War Enemy NPCs
+    if (this.zone === 'war' && this.tribeState.tribeId && !isPick) {
+      const playerTribe = this.tribeState.tribeId;
+      for (let i = this.warNpcs.length - 1; i >= 0; i--) {
+        const npc = this.warNpcs[i];
+        if (npc.tribe === playerTribe || npc.state === 'ko' || npc.hp <= 0 || this.swingHitIds.has(npc.id)) continue;
+        const dx = npc.x - this.px;
+        const dy = npc.y - this.py;
+        const dist = Math.hypot(dx, dy);
+        if (dist > reach + npc.radius) continue;
+        const angleDiff = Math.abs(this.normalizeAngle(Math.atan2(dy, dx) - this.swingAngle));
+        if (angleDiff > arcHalf && dist > 26) continue;
+
+        this.swingHitIds.add(npc.id);
+        hitEnemyWithWeapon = true;
+        const rb = this.getRaceBonuses();
+        const boostedDmg = Math.max(8, Math.round((this.weapon.damage || 16) * rb.damageMult));
+        this.damageWarNpc(npc, boostedDmg, dx, dy, '#fde047');
+      }
+    }
+
+    // 3. Check Enemies
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const enemy = this.enemies[i];
       if (enemy.state === 'ko' || this.swingHitIds.has(enemy.id)) continue;
@@ -6325,6 +6948,7 @@ export class GameEngine {
         enemy.koTimer = 0.3;
         enemy.hasToken = false;
         this.stats.monstersDefeated += 1;
+        this.advanceTribeMission('kill_monsters', 1);
         this.dropMonsterLoot(enemy);
         this.hudDirty = true;
       }
@@ -6496,6 +7120,7 @@ export class GameEngine {
         ore.sparkling ? 'Sparkling Ore' : 'Ore Vein',
       );
       this.stats.oresMined += 1;
+      this.advanceTribeMission('mine_ores', 1);
     }
   }
 
@@ -6898,6 +7523,7 @@ export class GameEngine {
         } else {
           this.satchel[p.oreId] = (this.satchel[p.oreId] ?? 0) + p.amount;
           this.stats.oresMined += p.amount;
+          this.advanceTribeMission('mine_ores', p.amount);
           sound.playPickup();
           const def = ORES[p.oreId];
           this.spawnFloatingText(p.x, p.y - 10, `+${p.amount} ${def.shortName}`, def.highlight);
@@ -7524,6 +8150,10 @@ export class GameEngine {
     this.hudDirty = true;
 
     if (this.hp <= 0) {
+      if (this.zone === 'war') {
+        this.finishWarBattle(false);
+        return;
+      }
       if (this.zone === 'space' || this.zone === 'spaceship') {
         this.triggerSpaceDeath();
         return;
@@ -7617,12 +8247,192 @@ export class GameEngine {
   }
 
   private isPointBlocked(x: number, y: number): boolean {
+    if (this.zone === 'war') return isWarPointBlocked(x, y);
     return this.isTileBlocked(Math.floor(x / TILE_SIZE), Math.floor(y / TILE_SIZE));
+  }
+
+  private damageWarNpc(
+    npc: WarNpc,
+    rawDmg: number,
+    dirX: number,
+    dirY: number,
+    color: string,
+  ): void {
+    if (npc.state === 'ko' || npc.hp <= 0) return;
+    const dmg = Math.max(1, Math.round(rawDmg));
+    npc.hp = Math.max(0, npc.hp - dmg);
+    npc.hitFlashTimer = 0.12;
+    const len = Math.hypot(dirX, dirY) || 1;
+    npc.x += (dirX / len) * 5;
+    npc.y += (dirY / len) * 5;
+    if (isWarPointBlocked(npc.x, npc.y)) {
+      npc.x -= (dirX / len) * 5;
+      npc.y -= (dirY / len) * 5;
+    }
+    this.spawnFloatingText(npc.x, npc.y - 18, `-${dmg}`, color);
+    this.spawnBurst(npc.x, npc.y, npc.hp <= 0 ? 16 : 6, npc.tribe === 'red' ? '#f87171' : '#60a5fa', '#fef08a');
+    sound.playEnemyHit(npc.hp <= 0);
+    if (npc.hp <= 0) {
+      npc.state = 'ko';
+      npc.koTimer = 0.45;
+      if (this.tribeState.tribeId && npc.tribe !== this.tribeState.tribeId) {
+        this.warEnemiesDefeated += 1;
+        this.stats.monstersDefeated += 1;
+        this.advanceTribeMission('kill_monsters', 1);
+      }
+      this.hudDirty = true;
+    }
+  }
+
+  private updateWarBattle(dt: number): void {
+    const playerTribe = this.tribeState.tribeId;
+    if (!playerTribe) return;
+
+    // Update NPC AI: each NPC targets nearest opposing living NPC (or the player if enemy)
+    for (let i = this.warNpcs.length - 1; i >= 0; i--) {
+      const npc = this.warNpcs[i];
+      if (npc.hitFlashTimer > 0) npc.hitFlashTimer = Math.max(0, npc.hitFlashTimer - dt);
+      if (npc.windupTimer > 0) npc.windupTimer = Math.max(0, npc.windupTimer - dt);
+      if (npc.attackCooldown > 0) npc.attackCooldown = Math.max(0, npc.attackCooldown - dt);
+
+      if (npc.state === 'ko') {
+        npc.koTimer -= dt;
+        if (npc.koTimer <= 0) {
+          this.warNpcs.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Find nearest opposing target
+      let targetX = this.px;
+      let targetY = this.py;
+      let targetNpc: WarNpc | null = null;
+      let bestDist = npc.tribe !== playerTribe ? Math.hypot(this.px - npc.x, this.py - npc.y) : Infinity;
+
+      for (const other of this.warNpcs) {
+        if (other.id === npc.id || other.tribe === npc.tribe || other.state === 'ko' || other.hp <= 0) continue;
+        const d = Math.hypot(other.x - npc.x, other.y - npc.y);
+        if (d < bestDist) {
+          bestDist = d;
+          targetNpc = other;
+          targetX = other.x;
+          targetY = other.y;
+        }
+      }
+
+      if (!Number.isFinite(bestDist)) continue;
+
+      const dx = targetX - npc.x;
+      const dy = targetY - npc.y;
+      const dist = Math.max(0.01, Math.hypot(dx, dy));
+      npc.facing = dx >= 0 ? 1 : -1;
+
+      if (dist > npc.attackRange) {
+        const stepX = (dx / dist) * npc.speed * dt;
+        const stepY = (dy / dist) * npc.speed * dt;
+        if (!isWarPointBlocked(npc.x + stepX, npc.y)) npc.x += stepX;
+        if (!isWarPointBlocked(npc.x, npc.y + stepY)) npc.y += stepY;
+        npc.walkPhase += dt * 2.2;
+      } else if (npc.attackCooldown <= 0) {
+        npc.attackCooldown = npc.role === 'archer' ? 1.7 : npc.role === 'brute' ? 1.35 : 1.05;
+        npc.windupTimer = 0.25;
+
+        if (npc.role === 'archer') {
+          const speed = 225;
+          this.warProjectiles.push({
+            id: this.nextEntityId++,
+            x: npc.x,
+            y: npc.y - 4,
+            vx: (dx / dist) * speed,
+            vy: (dy / dist) * speed,
+            damage: npc.damage,
+            tribe: npc.tribe,
+            life: 1.8,
+            color: npc.tribe === 'red' ? '#fca5a5' : '#93c5fd',
+          });
+        } else if (targetNpc) {
+          this.damageWarNpc(
+            targetNpc,
+            npc.damage,
+            dx,
+            dy,
+            npc.tribe === playerTribe ? '#86efac' : '#fca5a5',
+          );
+        } else if (npc.tribe !== playerTribe) {
+          this.damagePlayer(npc.damage, dx, dy);
+        }
+      }
+    }
+
+    // Update archer arrows
+    for (let i = this.warProjectiles.length - 1; i >= 0; i--) {
+      const p = this.warProjectiles[i];
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.life <= 0 || isWarPointBlocked(p.x, p.y)) {
+        this.warProjectiles.splice(i, 1);
+        continue;
+      }
+      let hit = false;
+      // Check enemy player if arrow belongs to opposing tribe
+      if (p.tribe !== playerTribe && Math.hypot(this.px - p.x, this.py - p.y) < 14) {
+        this.damagePlayer(p.damage, p.vx, p.vy);
+        hit = true;
+      }
+      if (!hit) {
+        for (const npc of this.warNpcs) {
+          if (npc.tribe === p.tribe || npc.state === 'ko' || npc.hp <= 0) continue;
+          if (Math.hypot(npc.x - p.x, npc.y - p.y) < npc.radius + 5) {
+            this.damageWarNpc(npc, p.damage, p.vx, p.vy, p.color);
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) {
+        this.warProjectiles.splice(i, 1);
+      }
+    }
+
+    // Victory check when all opposing NPCs are defeated
+    const enemiesRemaining = this.warNpcs.filter(
+      (n) => n.tribe !== playerTribe && n.state !== 'ko' && n.hp > 0,
+    ).length;
+    if (enemiesRemaining === 0 && !this.warResult) {
+      this.finishWarBattle(true);
+    }
+  }
+
+  private renderWarNpcs(ctx: CanvasRenderingContext2D): void {
+    const playerTribe = this.tribeState.tribeId ?? 'red';
+    for (const npc of this.warNpcs) {
+      renderWarNpc(ctx, npc, npc.tribe === playerTribe, this.elapsed);
+    }
+    // Render archer projectiles
+    for (const p of this.warProjectiles) {
+      ctx.save();
+      ctx.translate(Math.round(p.x), Math.round(p.y));
+      ctx.rotate(Math.atan2(p.vy, p.vx));
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-6, -1, 10, 2);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(3, -2, 4, 4);
+      ctx.restore();
+    }
   }
 
   private moveCircleWithCollisions(dx: number, dy: number): void {
     const r = this.pRadius;
     const tryMove = (nx: number, ny: number): boolean => {
+      if (this.zone === 'war') {
+        return (
+          !isWarPointBlocked(nx - r, ny - r) &&
+          !isWarPointBlocked(nx + r, ny - r) &&
+          !isWarPointBlocked(nx - r, ny + r) &&
+          !isWarPointBlocked(nx + r, ny + r)
+        );
+      }
       if (this.zone !== 'space') {
         const minTx = Math.floor((nx - r) / TILE_SIZE);
         const maxTx = Math.floor((nx + r) / TILE_SIZE);
@@ -7818,6 +8628,9 @@ export class GameEngine {
       this.renderSpaceship(ctx);
     } else if (this.zone === 'dungeon') {
       this.renderSecretDungeon(ctx);
+    } else if (this.zone === 'war') {
+      renderWarMap(ctx, this.tribeState.tribeId ?? 'red', this.elapsed);
+      this.renderWarNpcs(ctx);
     } else {
       this.renderCave(ctx);
     }
@@ -7829,10 +8642,13 @@ export class GameEngine {
     if (this.swingState && this.zone === 'surface') {
       const pf = this.getActivePlacedFurniture().find((p) => p.instanceId === this.swingState?.instanceId);
       if (pf) {
+        const eff = getEffectiveFurnitureSize('garden_swing', pf.rotation ?? 0);
+        const baseW = getFurnitureDef('garden_swing').tileW * TILE_SIZE;
+        const swingWorldX = pf.tx * TILE_SIZE + (eff.tileW * TILE_SIZE - baseW) * 0.5;
         const riderSprite = getPlayerSprite(0, this.armor.color, this.armor.accentColor);
         drawActiveSwingRider(
           ctx,
-          pf.tx * TILE_SIZE,
+          swingWorldX,
           pf.ty * TILE_SIZE,
           this.swingState.angle,
           riderSprite,
@@ -7853,6 +8669,9 @@ export class GameEngine {
         (p) => p.instanceId === this.coopSwingRider?.instanceId,
       );
       if (pf) {
+        const eff = getEffectiveFurnitureSize('garden_swing', pf.rotation ?? 0);
+        const baseW = getFurnitureDef('garden_swing').tileW * TILE_SIZE;
+        const swingWorldX = pf.tx * TILE_SIZE + (eff.tileW * TILE_SIZE - baseW) * 0.5;
         const remotePeer = this.remotePeers.get(this.coopSwingRider.peerId);
         const riderSprite = getPlayerSprite(
           0,
@@ -7861,12 +8680,28 @@ export class GameEngine {
         );
         drawActiveSwingRider(
           ctx,
-          pf.tx * TILE_SIZE,
+          swingWorldX,
           pf.ty * TILE_SIZE,
           this.coopSwingRider.angle,
           riderSprite,
           this.coopSwingRider.omega,
         );
+        // Compact nameplate above the swinging teammate
+        const pivotX = Math.round(swingWorldX + baseW * 0.5);
+        const pivotY = Math.round(pf.ty * TILE_SIZE + 10);
+        const ropeLen = 36;
+        const seatX = pivotX + Math.sin(this.coopSwingRider.angle) * ropeLen;
+        const seatY = pivotY + Math.cos(this.coopSwingRider.angle) * ropeLen;
+        ctx.save();
+        ctx.font = 'bold 6.5px Silkscreen, monospace';
+        ctx.textAlign = 'center';
+        const tag = this.coopSwingRider.peerName || remotePeer?.name || 'Ally';
+        const tw = Math.max(28, ctx.measureText(tag).width + 6);
+        ctx.fillStyle = 'rgba(10,12,20,0.82)';
+        ctx.fillRect(seatX - tw / 2, seatY - 34, tw, 10);
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fillText(tag, seatX, seatY - 26.5);
+        ctx.restore();
       }
     }
 
@@ -9404,7 +10239,14 @@ export class GameEngine {
   private renderPlayer(ctx: CanvasRenderingContext2D): void {
     const walkFrame: 0 | 1 =
       Math.hypot(this.pvx, this.pvy) > 15 ? (Math.floor(this.walkDist / 12) % 2 === 0 ? 0 : 1) : 0;
-    const sprite = getPlayerSprite(walkFrame, this.armor.color, this.armor.accentColor);
+    const armorSkin = this.skinsState.equippedSkins.armor
+      ? getSkinDef(this.skinsState.equippedSkins.armor)
+      : undefined;
+    const sprite = getPlayerSprite(
+      walkFrame,
+      armorSkin ? armorSkin.primaryColor : this.armor.color,
+      armorSkin ? armorSkin.accentColor : this.armor.accentColor,
+    );
     const hasCelestial = Boolean(
       this.weapon.isCelestial || this.pickaxe.isCelestial || this.armor.isCelestial,
     );
@@ -9496,6 +10338,23 @@ export class GameEngine {
       ctx.fillRect(-10, -10, 20, 22);
     }
     ctx.restore();
+
+    // Draw equipped Head & Body cosmetic skin overlays + active Major seasonal VFX!
+    drawPlayerSkinOverlays(
+      ctx,
+      this.skinsState.equippedSkins,
+      this.elapsed,
+      this.pFacing,
+      Boolean(poolHit),
+    );
+    const activeToolSkinSlot: SkinSlot | null =
+      this.activeTool === 'pickaxe'
+        ? 'pickaxe'
+        : weaponTypeToSkinSlot(getWeaponType(this.weapon));
+    const vfxList = getActiveVfxList(this.skinsState.equippedSkins, activeToolSkinSlot);
+    if (vfxList.length > 0) {
+      drawMajorSkinVfx(ctx, vfxList, this.elapsed);
+    }
 
     // Crisp shimmering waterline ring across the waist when half-submerged in the pool!
     if (poolHit) {
@@ -9624,8 +10483,16 @@ export class GameEngine {
 
   private renderPlayerTool(ctx: CanvasRenderingContext2D): void {
     const isPick = (this.swingTimer > 0 ? this.swingTool : this.activeTool) === 'pickaxe';
-    const tierDef = isPick ? this.pickaxe : this.weapon;
     const wt = !isPick ? getWeaponType(this.weapon) : null;
+    const toolSkinSlot: SkinSlot | null = isPick ? 'pickaxe' : wt ? weaponTypeToSkinSlot(wt) : null;
+    const toolSkinDef =
+      toolSkinSlot && this.skinsState.equippedSkins[toolSkinSlot]
+        ? getSkinDef(this.skinsState.equippedSkins[toolSkinSlot]!)
+        : undefined;
+    const rawTierDef = isPick ? this.pickaxe : this.weapon;
+    const tierDef = toolSkinDef
+      ? { ...rawTierDef, color: toolSkinDef.primaryColor, accentColor: toolSkinDef.accentColor }
+      : rawTierDef;
     const infused = !isPick ? this.weapon.infusedGem : undefined;
     const gemDef = infused ? GEMS[infused.type] : null;
     const gemColor = gemDef ? (infused?.evolved ? gemDef.evolvedColor : gemDef.color) : null;
@@ -10181,7 +11048,9 @@ export class GameEngine {
                 ? 'Alien Spaceship'
                 : this.zone === 'dungeon'
                   ? 'Secret Sanctum'
-                  : biome.name,
+                  : this.zone === 'war'
+                    ? 'Tribe War'
+                    : biome.name,
       hp: Math.round(this.hp),
       maxHp: Math.round(this.maxHp),
       activeTool: this.activeTool,
@@ -10300,6 +11169,37 @@ export class GameEngine {
         computeEquippedPowerLevel(this.weapon, this.pickaxe, this.armor),
         Math.hypot(this.px / SPACE_CHUNK_SIZE, this.py / SPACE_CHUNK_SIZE),
       ).hpMult,
+      tribeModalOpen: this.tribeModalOpen,
+      tribeId: this.tribeState.tribeId,
+      tribeQp: this.tribeState.questPoints,
+      tribeClaimedPassLevels: [...this.tribeState.claimedPassLevels],
+      tribeDailyMissions: this.tribeState.dailyMissions.map((m) => ({ ...m })),
+      tribeWeeklyMissions: this.tribeState.weeklyMissions.map((m) => ({ ...m })),
+      tribeWarWins: this.tribeState.warWins,
+      tribeWarLosses: this.tribeState.warLosses,
+      warAlliesAlive:
+        this.zone === 'war' && this.tribeState.tribeId
+          ? this.warNpcs.filter(
+              (n) => n.tribe === this.tribeState.tribeId && n.state !== 'ko' && n.hp > 0,
+            ).length
+          : 0,
+      warEnemiesAlive:
+        this.zone === 'war' && this.tribeState.tribeId
+          ? this.warNpcs.filter(
+              (n) => n.tribe !== this.tribeState.tribeId && n.state !== 'ko' && n.hp > 0,
+            ).length
+          : 0,
+      warResult: this.warResult ? { ...this.warResult } : null,
+      coalShopOpen: this.coalShopOpen,
+      fuelInventory: { ...this.fuelInventory },
+      skinsModalOpen: this.skinsModalOpen,
+      ownedSkinIds: [...this.skinsState.ownedSkinIds],
+      equippedSkins: { ...this.skinsState.equippedSkins } as Record<string, string>,
+      gachaCoins: this.skinsState.gachaCoins,
+      gachaTotalPulls: this.skinsState.totalPulls,
+      activeSeasonId: getActiveSeason().id,
+      activeSeasonName: getActiveSeason().name,
+      activeSeasonCountdown: formatSeasonCountdown(getActiveSeason()),
       stats: { ...this.stats },
     });
   }
@@ -10362,6 +11262,9 @@ export class GameEngine {
         furnace: { ...this.stationPositions.furnace },
         raceAltar: { ...this.stationPositions.raceAltar },
       },
+      tribeState: this.tribeState,
+      fuelInventory: { ...this.fuelInventory },
+      skinsState: this.skinsState,
       weapon: { ...this.weapon },
       pickaxe: { ...this.pickaxe },
       armor: { ...this.armor },
@@ -10472,6 +11375,9 @@ export class GameEngine {
     this.defeatedBossKinds = Array.from(
       new Set([...getBossKindsFromDepths(this.defeatedBossDepths), ...houseState.defeatedBossKinds]),
     );
+    this.tribeState = normalizeTribeState(parsed.tribeState);
+    this.fuelInventory = normalizeFuelInventory(parsed.fuelInventory, this.stash.coal ?? 0);
+    this.skinsState = normalizeSkinsState(parsed.skinsState);
     if (Array.isArray(parsed.gems)) {
       this.gems = parsed.gems
         .filter(
@@ -10573,6 +11479,30 @@ export class GameEngine {
       peer.x = lerpPvpValue(peer.x, peer.targetX, dt, 15);
       peer.y = lerpPvpValue(peer.y, peer.targetY, dt, 15);
     }
+    // Smoothly predict the remote swing rider's pendulum motion between network packets
+    if (
+      this.zone === 'surface' &&
+      this.coopSwingRider &&
+      this.coopSwingRider.peerId !== this.coopLocalId
+    ) {
+      const stepped = stepSwingPhysics(
+        {
+          instanceId: this.coopSwingRider.instanceId,
+          angle: this.coopSwingRider.angle,
+          omega: this.coopSwingRider.omega,
+          fullLoops: this.coopSwingRider.fullLoops,
+          lastLoopIndex: Math.floor(Math.abs(this.coopSwingRider.angle) / (Math.PI * 2)),
+          peakAngle: Math.abs(this.coopSwingRider.angle),
+        },
+        dt,
+      );
+      this.coopSwingRider = {
+        ...this.coopSwingRider,
+        angle: stepped.next.angle,
+        omega: stepped.next.omega,
+        fullLoops: stepped.next.fullLoops,
+      };
+    }
     for (let i = this.forgePopups.length - 1; i >= 0; i--) {
       this.forgePopups[i].life -= dt;
       if (this.forgePopups[i].life <= 0) {
@@ -10583,9 +11513,20 @@ export class GameEngine {
 
   private renderCoopPeers(ctx: CanvasRenderingContext2D): void {
     if (this.remotePeers.size === 0) return;
+    const activeSwingPeerId =
+      this.zone === 'surface' &&
+      this.coopSwingRider &&
+      this.coopSwingRider.peerId !== this.coopLocalId &&
+      this.getActivePlacedFurniture().some(
+        (p) => p.instanceId === this.coopSwingRider?.instanceId && p.id === 'garden_swing',
+      )
+        ? this.coopSwingRider.peerId
+        : null;
     for (const peer of this.remotePeers.values()) {
       if (peer.zone !== this.zone) continue;
       if (this.zone === 'cave' && peer.depth !== this.depth) continue;
+      // Do not draw a duplicate standing copy of a teammate currently riding the garden swing!
+      if (activeSwingPeerId && peer.id === activeSwingPeerId) continue;
 
       const moving = Math.hypot(peer.targetX - peer.x, peer.targetY - peer.y) > 2;
       const walkFrame: 0 | 1 = moving

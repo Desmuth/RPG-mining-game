@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BackpackModal } from './components/BackpackModal';
 import { BlueprintModal } from './components/BlueprintModal';
+import { CoalShopModal } from './components/CoalShopModal';
 import { CoopModal } from './components/CoopModal';
 import { CoopVoteBar } from './components/CoopVoteBar';
 import { ForgeModal } from './components/ForgeModal';
@@ -25,10 +26,13 @@ import {
 } from './game/houseLogic';
 import { SaveSlotsModal, type SaveSlotsModalMode } from './components/SaveSlotsModal';
 import { SettingsModal } from './components/SettingsModal';
+import { SkinsGachaModal } from './components/SkinsGachaModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
 import { TradeModal } from './components/TradeModal';
+import { TribeModal } from './components/TribeModal';
 import { TutorialOverlay } from './components/TutorialOverlay';
+import { WarResultModal } from './components/WarResultModal';
 import {
   canTeamEnterDepth,
   canTeamEnterSpace,
@@ -847,8 +851,13 @@ export default function App() {
         }
       },
       onSwingState: (rider) => {
-        if (coopRoleRef.current === 'host') {
-          coopNetRef.current?.broadcast({ type: 'coop:swing_state', rider });
+        if (!coopRoleRef.current) return;
+        const net = coopNetRef.current;
+        if (!net) return;
+        if (rider === null) {
+          net.broadcast({ type: 'coop:swing_state', rider: null });
+        } else {
+          net.broadcastFast({ type: 'coop:swing_state', rider });
         }
       },
       onRoastState: (state) => {
@@ -1720,7 +1729,10 @@ export default function App() {
           onOpenFurnace={handleOpenFurnace}
           onOpenGems={handleOpenGems}
           onOpenRaces={handleOpenRaces}
+          onOpenTribes={() => engineRef.current?.setTribeModalOpen(true)}
           onOpenCoop={() => setCoopOpen(true)}
+          onOpenSkins={() => engineRef.current?.setSkinsModalOpen(true)}
+          onOpenCoalShop={() => engineRef.current?.setCoalShopOpen(true)}
           coopTeamSize={Math.max(1, coopMembers.length)}
           onOpenBackpack={() => handleOpenBackpack('inventory')}
           onOpenSettings={handleOpenSettings}
@@ -1736,6 +1748,10 @@ export default function App() {
         !hud.gemModalOpen &&
         !hud.backpackOpen &&
         !hud.raceModalOpen &&
+        !hud.tribeModalOpen &&
+        !hud.coalShopOpen &&
+        !hud.skinsModalOpen &&
+        !hud.warResult &&
         !hud.settingsOpen &&
         !hud.neighborModalOpen && (
           <TutorialOverlay onDismiss={() => engineRef.current?.completeTutorial()} />
@@ -1747,6 +1763,10 @@ export default function App() {
         !hud.gemModalOpen &&
         !hud.backpackOpen &&
         !hud.raceModalOpen &&
+        !hud.tribeModalOpen &&
+        !hud.coalShopOpen &&
+        !hud.skinsModalOpen &&
+        !hud.warResult &&
         !hud.settingsOpen &&
         isTouchDevice && (
         <TouchControls
@@ -1766,7 +1786,30 @@ export default function App() {
           hud={hud}
           onSmeltAlloy={handleSmeltAlloy}
           onSwitchToAnvil={handleOpenForge}
+          onOpenCoalShop={() => engineRef.current?.setCoalShopOpen(true)}
           onClose={handleCloseFurnace}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.coalShopOpen && (
+        <CoalShopModal
+          hud={hud}
+          onBuyFuel={(tier, qty) => engineRef.current?.buyFuelTier(tier, qty)}
+          onOpenFurnace={() => engineRef.current?.setFurnaceOpen(true)}
+          onClose={() => engineRef.current?.setCoalShopOpen(false)}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.skinsModalOpen && (
+        <SkinsGachaModal
+          hud={hud}
+          onEquipSkin={(skinId) => engineRef.current?.equipSkin(skinId)}
+          onUnequipSlot={(slot) => engineRef.current?.unequipSkinSlot(slot)}
+          onRedeemCoin={(method, qty) =>
+            engineRef.current?.redeemGachaCoin(method, qty) ?? false
+          }
+          onRollGacha={(count) => engineRef.current?.rollSkinGacha(count) ?? []}
+          onClose={() => engineRef.current?.setSkinsModalOpen(false)}
         />
       )}
 
@@ -1791,6 +1834,29 @@ export default function App() {
           onRollRace={handleRollRace}
           onToggleEquipRace={handleToggleEquipRace}
           onClose={handleCloseRaces}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.tribeModalOpen && (
+        <TribeModal
+          hud={hud}
+          onJoinTribe={(tribeId) => engineRef.current?.chooseTribe(tribeId)}
+          onClaimMission={(id) => engineRef.current?.claimTribeMission(id)}
+          onHandoverMission={(id, weaponIndex) =>
+            engineRef.current?.handoverTribeMission(id, weaponIndex)
+          }
+          onClaimPassLevel={(lv) => engineRef.current?.claimTribePassLevel(lv)}
+          onClaimAllPassLevels={() => engineRef.current?.claimAllTribePassLevels()}
+          onEnterWar={() => engineRef.current?.enterTribeWar()}
+          onClose={() => engineRef.current?.setTribeModalOpen(false)}
+        />
+      )}
+
+      {hud.phase === 'playing' && hud.warResult && (
+        <WarResultModal
+          result={hud.warResult}
+          onFightAgain={() => engineRef.current?.dismissWarResult('rematch')}
+          onReturnGarden={() => engineRef.current?.dismissWarResult('garden')}
         />
       )}
 
@@ -1831,6 +1897,10 @@ export default function App() {
         !hud.raceModalOpen &&
         !hud.settingsOpen &&
         !hud.blueprintModalOpen &&
+        !hud.tribeModalOpen &&
+        !hud.coalShopOpen &&
+        !hud.skinsModalOpen &&
+        !hud.warResult &&
         !hud.marshmallowModalOpen &&
         !hud.pedestalModalInstanceId &&
         !hud.neighborModalOpen && (

@@ -907,7 +907,7 @@ export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
     maxHp: 30,
     damage: 10,
     speed: 92,
-    drops: ['coal', 'copper', 'tin', 'zinc'],
+    drops: ['copper', 'tin', 'zinc'],
   },
   bat: {
     kind: 'bat',
@@ -917,7 +917,7 @@ export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
     maxHp: 24,
     damage: 11,
     speed: 118,
-    drops: ['coal', 'tin', 'zinc', 'copper'],
+    drops: ['tin', 'zinc', 'copper'],
   },
   beetle: {
     kind: 'beetle',
@@ -927,7 +927,7 @@ export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
     maxHp: 62,
     damage: 18,
     speed: 78,
-    drops: ['iron', 'nickel', 'cobalt', 'coal'],
+    drops: ['iron', 'nickel', 'cobalt'],
   },
   spore_caster: {
     kind: 'spore_caster',
@@ -937,7 +937,7 @@ export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
     maxHp: 58,
     damage: 18,
     speed: 74,
-    drops: ['silver', 'platinum', 'titanium', 'coal'],
+    drops: ['silver', 'platinum', 'titanium'],
   },
   magma_imp: {
     kind: 'magma_imp',
@@ -947,7 +947,7 @@ export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
     maxHp: 88,
     damage: 24,
     speed: 132,
-    drops: ['gold', 'orichalcum', 'palladium', 'coal'],
+    drops: ['gold', 'orichalcum', 'palladium'],
   },
   obsidian_golem: {
     kind: 'obsidian_golem',
@@ -988,7 +988,7 @@ export const ENEMY_CONFIGS: Record<EnemyKind, EnemyArchetypeConfig> = {
     maxHp: 1350,
     damage: 34,
     speed: 98,
-    drops: ['iron', 'nickel', 'cobalt', 'coal'],
+    drops: ['iron', 'nickel', 'cobalt'],
   },
   toaster_overlord: {
     kind: 'toaster_overlord',

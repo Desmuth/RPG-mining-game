@@ -1,4 +1,10 @@
 import {
+  findAvailableFuelTier,
+  getRequiredFuelTierForMaxOreTier,
+  type FuelInventory,
+  type FuelTier,
+} from './seasonsAndSkins';
+import {
   BOSS_TITLES,
   CAVE_GEM_ORDER,
   EMPTY_INVENTORY,
@@ -426,12 +432,21 @@ export function deductCrucibleIngredients(
   return { nextStash, nextAlloys };
 }
 
+export function getAlloyRequiredFuelTier(selectedOres: OreId[]): FuelTier {
+  let maxTier = 1;
+  for (const id of selectedOres) {
+    const def = ORES[id];
+    if (def && def.forgeTier > maxTier) maxTier = def.forgeTier;
+  }
+  return getRequiredFuelTierForMaxOreTier(maxTier);
+}
+
 export function canSmeltAlloy(
   inventory: OreInventory,
   selectedOres: OreId[],
+  fuelInventory?: FuelInventory,
 ): boolean {
   if (selectedOres.length !== ALLOY_ORE_COUNT) return false;
-  if ((inventory.coal ?? 0) < ALLOY_COAL_COST) return false;
 
   const counts: Partial<OreInventory> = {};
   for (const id of selectedOres) {
@@ -443,6 +458,12 @@ export function canSmeltAlloy(
       return false;
     }
   }
+
+  if (fuelInventory) {
+    const reqTier = getAlloyRequiredFuelTier(selectedOres);
+    return findAvailableFuelTier(fuelInventory, reqTier) !== null;
+  }
+  if ((inventory.coal ?? 0) < ALLOY_COAL_COST) return false;
   return true;
 }
 
@@ -468,13 +489,27 @@ export function smeltAlloy(
   inventory: OreInventory,
   selectedOres: OreId[],
   alloyId = `alloy_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
-): { nextStash: OreInventory; alloy: ForgedAlloy } | null {
-  if (!canSmeltAlloy(inventory, selectedOres)) {
+  fuelInventory?: FuelInventory,
+): { nextStash: OreInventory; nextFuelInv?: FuelInventory; usedFuelTier?: FuelTier; alloy: ForgedAlloy } | null {
+  if (!canSmeltAlloy(inventory, selectedOres, fuelInventory)) {
     return null;
   }
 
   const nextStash = { ...inventory };
-  nextStash.coal = Math.max(0, (nextStash.coal ?? 0) - ALLOY_COAL_COST);
+  let nextFuelInv: FuelInventory | undefined;
+  let usedFuelTier: FuelTier | undefined;
+  if (fuelInventory) {
+    const reqTier = getAlloyRequiredFuelTier(selectedOres);
+    const chosen = findAvailableFuelTier(fuelInventory, reqTier);
+    if (!chosen) return null;
+    usedFuelTier = chosen;
+    nextFuelInv = { ...fuelInventory, [chosen]: Math.max(0, (fuelInventory[chosen] ?? 0) - 1) };
+    if (chosen === 1) {
+      nextStash.coal = nextFuelInv[1];
+    }
+  } else {
+    nextStash.coal = Math.max(0, (nextStash.coal ?? 0) - ALLOY_COAL_COST);
+  }
   for (const id of selectedOres) {
     nextStash[id] = Math.max(0, (nextStash[id] ?? 0) - 1);
   }
@@ -513,7 +548,7 @@ export function smeltAlloy(
     highlight: ORES[bestOre].highlight,
   };
 
-  return { nextStash, alloy };
+  return { nextStash, nextFuelInv, usedFuelTier, alloy };
 }
 
 export function stepForgeHeat(
@@ -3098,13 +3133,7 @@ export function generateCaveFloor(
     const levelHpMult = 1 + (levelInRegion - 1) * 0.07;
     const maxHp = Math.max(24, Math.round(avgHp * levelHpMult * (sparkling ? 1.15 : 1)));
 
-    // Frequently include 1-2 Coal fuel nuggets (sparkling drops 2-4 Coal guaranteed!)
-    if (sparkling) {
-      drops.push({ oreId: 'coal', amount: 2 + Math.floor(lootRng() * 3) });
-    } else if (lootRng() < 0.65) {
-      drops.push({ oreId: 'coal', amount: lootRng() < 0.35 ? 2 : 1 });
-    }
-
+    // Fuel (Coal) is no longer found in caves — players buy tiered fuel from the Coal Shop!
     return { drops, tierRequired, maxHp };
   };
 

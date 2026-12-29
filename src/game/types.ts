@@ -1,9 +1,10 @@
 import type { RaceId } from './races';
+import type { TribeId, TribeMission, WarResultSummary } from './tribeLogic';
 import type { CharUpgradeLevels } from './upgrades';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
-export type ZoneKind = 'surface' | 'house' | 'cave' | 'dungeon' | 'space' | 'spaceship';
+export type ZoneKind = 'surface' | 'house' | 'cave' | 'dungeon' | 'space' | 'spaceship' | 'war';
 
 export type OreRarity =
   | 'common'
@@ -431,7 +432,8 @@ export interface InteractionPrompt {
     | 'house_bed'
     | 'blueprint_table'
     | 'garden_furniture'
-    | 'garden_station';
+    | 'garden_station'
+    | 'war_portal';
   label: string;
   keyHint: string;
 }
@@ -557,5 +559,26 @@ export interface HudSnapshot {
     roast: number;
     finished: boolean;
   }>;
+  tribeModalOpen?: boolean;
+  tribeId?: TribeId | null;
+  tribeQp?: number;
+  tribeClaimedPassLevels?: number[];
+  tribeDailyMissions?: TribeMission[];
+  tribeWeeklyMissions?: TribeMission[];
+  tribeWarWins?: number;
+  tribeWarLosses?: number;
+  warAlliesAlive?: number;
+  warEnemiesAlive?: number;
+  warResult?: WarResultSummary | null;
+  coalShopOpen?: boolean;
+  fuelInventory?: Record<number, number>;
+  skinsModalOpen?: boolean;
+  ownedSkinIds?: string[];
+  equippedSkins?: Record<string, string>;
+  gachaCoins?: number;
+  gachaTotalPulls?: number;
+  activeSeasonId?: string;
+  activeSeasonName?: string;
+  activeSeasonCountdown?: string;
   stats: RunStats;
 }

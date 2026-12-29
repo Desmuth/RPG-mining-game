@@ -1,7 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Flame, Hammer, X } from 'lucide-react';
+import { Flame, Hammer, ShoppingBag, X } from 'lucide-react';
 import { FORGEABLE_ORE_ORDER, ORES, RARITY_META, RARITY_ORDER } from '../game/data';
-import { ALLOY_COAL_COST, ALLOY_ORE_COUNT, canSmeltAlloy, smeltAlloy } from '../game/logic';
+import {
+  ALLOY_ORE_COUNT,
+  canSmeltAlloy,
+  getAlloyRequiredFuelTier,
+  smeltAlloy,
+} from '../game/logic';
+import {
+  findAvailableFuelTier,
+  getFuelTierDef,
+  normalizeFuelInventory,
+  type FuelInventory,
+} from '../game/seasonsAndSkins';
 import type { ForgedAlloy, HudSnapshot, OreId } from '../game/types';
 import { AlloyIngotIcon, OreGemIcon } from './PixelIcons';
 
@@ -9,6 +20,7 @@ interface FurnaceModalProps {
   hud: HudSnapshot;
   onSmeltAlloy: (selectedOres: OreId[]) => ForgedAlloy | null;
   onSwitchToAnvil: () => void;
+  onOpenCoalShop: () => void;
   onClose: () => void;
 }
 
@@ -16,6 +28,7 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
   hud,
   onSmeltAlloy,
   onSwitchToAnvil,
+  onOpenCoalShop,
   onClose,
 }) => {
   const [selectedOres, setSelectedOres] = useState<OreId[]>([]);
@@ -49,18 +62,36 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
     }));
   }, []);
 
+  const fuelInventory: FuelInventory = useMemo(
+    () => normalizeFuelInventory(hud.fuelInventory, hud.stash.coal ?? 0),
+    [hud.fuelInventory, hud.stash.coal],
+  );
+
+  const requiredFuelTier = useMemo(
+    () => (selectedOres.length > 0 ? getAlloyRequiredFuelTier(selectedOres) : 1),
+    [selectedOres],
+  );
+  const requiredFuelDef = getFuelTierDef(requiredFuelTier);
+  const availableFuelTier = findAvailableFuelTier(fuelInventory, requiredFuelTier);
+  const totalOwnedFuel =
+    (fuelInventory[1] ?? 0) +
+    (fuelInventory[2] ?? 0) +
+    (fuelInventory[3] ?? 0) +
+    (fuelInventory[4] ?? 0) +
+    (fuelInventory[5] ?? 0);
+
   const previewResult = useMemo(() => {
     if (selectedOres.length !== ALLOY_ORE_COUNT) return null;
-    // Preview output stats even before checking coal stock
-    const tempStash = { ...hud.stash, coal: Math.max(ALLOY_COAL_COST, hud.stash.coal ?? 0) };
+    // Preview output stats even before checking fuel stock
+    const tempStash = { ...hud.stash };
+    const tempFuel: FuelInventory = { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1 };
     for (const id of selectedOres) {
       tempStash[id] = Math.max(selectedCounts[id] ?? 1, tempStash[id] ?? 0);
     }
-    return smeltAlloy(tempStash, selectedOres, 'preview')?.alloy ?? null;
+    return smeltAlloy(tempStash, selectedOres, 'preview', tempFuel)?.alloy ?? null;
   }, [selectedOres, hud.stash, selectedCounts]);
 
-  const coalCount = hud.stash.coal ?? 0;
-  const canSmelt = canSmeltAlloy(hud.stash, selectedOres);
+  const canSmelt = canSmeltAlloy(hud.stash, selectedOres, fuelInventory);
 
   const handleAddOre = (oreId: OreId) => {
     if (selectedOres.length >= ALLOY_ORE_COUNT) return;
@@ -102,12 +133,21 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
                 Smelting Furnace
               </h2>
               <p className="text-xs text-[#b9afa5] mt-0.5 truncate">
-                Combine any 3 ores + 1 Coal fuel to compact them into 1 Anvil slot (-28% power).
+                Combine 3 ores + tiered fuel (from the Coal Shop) into 1 Anvil slot (-28% power).
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="furnace-coal-shop-btn"
+              onClick={onOpenCoalShop}
+              className="hearth-slot px-3 py-1.5 flex items-center gap-1.5 text-xs text-[#fbbf24] hover:border-[#f59e0b] cursor-pointer"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>Coal Shop</span>
+            </button>
             <button
               type="button"
               data-testid="switch-to-anvil-btn"
@@ -142,18 +182,18 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
                 className="flex items-center gap-1.5 px-2.5 py-1 border border-[#475569] bg-[#14171f] text-xs"
               >
                 <OreGemIcon
-                  color={ORES.coal.color}
-                  highlight={ORES.coal.highlight}
+                  color={requiredFuelDef.color}
+                  highlight={requiredFuelDef.highlight}
                   className="w-3.5 h-3.5"
                 />
-                <span className="text-[#cbd5e1]">Coal Fuel:</span>
+                <span className="text-[#cbd5e1]">Total Fuel:</span>
                 <span
                   data-testid="furnace-coal-count"
                   className={`font-mono-num font-bold ${
-                    coalCount >= ALLOY_COAL_COST ? 'text-[#fef3c7]' : 'text-[#f87171]'
+                    availableFuelTier !== null ? 'text-[#4ade80]' : 'text-[#f87171]'
                   }`}
                 >
-                  {coalCount}
+                  {totalOwnedFuel}
                 </span>
               </div>
             </div>
@@ -271,19 +311,20 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
                 })}
 
                 <div
-                  className={`h-14 border flex flex-col items-center justify-center gap-0.5 ${
-                    coalCount >= ALLOY_COAL_COST
-                      ? 'border-[#64748b] bg-[#181c24]'
+                  data-testid="furnace-required-fuel-slot"
+                  className={`h-14 border flex flex-col items-center justify-center gap-0.5 px-1 ${
+                    availableFuelTier !== null
+                      ? 'border-[#4ade80]/70 bg-[#122419]'
                       : 'border-[#ef4444]/60 bg-[#241316]'
                   }`}
                 >
                   <OreGemIcon
-                    color={ORES.coal.color}
-                    highlight={ORES.coal.highlight}
+                    color={requiredFuelDef.color}
+                    highlight={requiredFuelDef.highlight}
                     className="w-4 h-4"
                   />
-                  <span className="text-[10px] font-mono-num text-[#cbd5e1]">
-                    1 Coal
+                  <span className="text-[10px] font-mono-num text-[#fef3c7] truncate max-w-full">
+                    Lv.{requiredFuelTier}+ ({fuelInventory[requiredFuelTier] ?? 0})
                   </span>
                 </div>
               </div>
@@ -330,11 +371,11 @@ export const FurnaceModal: React.FC<FurnaceModalProps> = ({
                     : 'bg-[#1c161d] text-[#6c625b] border-[#3a302c] cursor-not-allowed'
                 }`}
               >
-                {coalCount < ALLOY_COAL_COST
-                  ? 'Need 1 Coal Fuel'
+                {availableFuelTier === null
+                  ? `Need Lv.${requiredFuelTier}+ Fuel (Coal Shop)`
                   : selectedOres.length < ALLOY_ORE_COUNT
                     ? `Pick ${ALLOY_ORE_COUNT - selectedOres.length} More Ore${ALLOY_ORE_COUNT - selectedOres.length === 1 ? '' : 's'}`
-                    : 'Smelt Alloy (3 Ores + 1 Coal)'}
+                    : `Smelt Alloy (3 Ores + Lv.${availableFuelTier} Fuel)`}
               </button>
 
               {lastSmelted && (

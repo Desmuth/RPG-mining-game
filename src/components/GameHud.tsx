@@ -292,7 +292,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                           ? hud.dungeonCleared
                             ? 'Sanctum · Cleared'
                             : `Wave ${hud.dungeonWave ?? 1}/${hud.dungeonTotalWaves ?? 3}`
-                          : `D${hud.depth} · Lv ${getLevelInRegion(hud.depth)}/${LEVELS_PER_REGION}`}
+                          : hud.zone === 'war'
+                            ? 'Battlefield'
+                            : `D${hud.depth} · Lv ${getLevelInRegion(hud.depth)}/${LEVELS_PER_REGION}`}
               </div>
               <div className="text-[11px] sm:text-xs font-semibold text-[#f5efe6] truncate max-w-[110px] sm:max-w-none flex items-center gap-1.5">
                 <span className="truncate">{hud.biomeName}</span>
@@ -308,10 +310,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                     {livingFoes > 0 ? `${livingFoes} Foes` : 'Cleared'}
                   </span>
                 )}
-                {inSpace && (hud.equippedPowerLevel ?? 0) > 0 && (
+                {(inSpace || hud.zone === 'war') && (hud.equippedPowerLevel ?? 0) > 0 && (
                   <span
                     data-testid="hud-space-power"
-                    title="Space enemies scale with your average equipped gear power level"
+                    title="Enemies scale with your average equipped gear power level"
                     className="font-mono-num text-[10px] px-1.5 py-0.5 border border-[#38bdf8]/60 bg-[#0c1f2e] text-[#bae6fd] shrink-0"
                   >
                     PWR {hud.equippedPowerLevel}

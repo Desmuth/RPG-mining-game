@@ -1,3 +1,4 @@
+import { getSpaceDifficultyMult } from './spaceLogic';
 import { TRIBE_DEFS, type TribeId } from './tribeLogic';
 
 export const WAR_TILE_SIZE = 32;
@@ -97,7 +98,8 @@ function makeNpc(
   role: WarNpcRole,
   x: number,
   y: number,
-  powerScale: number,
+  hpMult: number,
+  dmgMult: number,
 ): WarNpc {
   const clan = tribe === 'red' ? 'Crimson' : 'Sapphire';
   const base = {
@@ -106,8 +108,8 @@ function makeNpc(
     brute: { name: `${clan} Brute`, hp: 130, dmg: 18, speed: 68, range: 40, cd: 1.3, r: 16 },
     captain: { name: `${clan} Captain`, hp: 200, dmg: 22, speed: 84, range: 42, cd: 1.05, r: 17 },
   }[role];
-  const maxHp = Math.max(25, Math.round(base.hp * powerScale));
-  const damage = Math.max(5, Math.round(base.dmg * Math.pow(powerScale, 0.7)));
+  const maxHp = Math.max(25, Math.round(base.hp * hpMult));
+  const damage = Math.max(5, Math.round(base.dmg * dmgMult));
   return {
     id,
     tribe,
@@ -143,7 +145,8 @@ export function spawnWarBattle(
   nextIdStart: number,
 ): WarNpc[] {
   const enemyTribe: TribeId = TRIBE_DEFS[playerTribe].enemyId;
-  const powerScale = Math.max(0.85, Math.min(8.5, 0.8 + playerPowerLevel * 0.14));
+  // Scale Tribe War difficulty with equipped gear power level using the exact same formula as Space
+  const diff = getSpaceDifficultyMult(playerPowerLevel, 0);
   let id = nextIdStart;
   const out: WarNpc[] = [];
 
@@ -157,6 +160,7 @@ export function spawnWarBattle(
   // Spawn Red on West, Blue on East regardless of which tribe player picked
   const spawnSquad = (tribe: TribeId, roles: WarNpcRole[]) => {
     const isWest = tribe === 'red';
+    const isAlly = tribe === playerTribe;
     for (let i = 0; i < roles.length; i++) {
       const role = roles[i];
       const col = role === 'archer' ? (isWest ? 5.2 : 28.8) : role === 'captain' ? (isWest ? 8.2 : 25.8) : isWest ? 7.8 + (i % 2) * 1.4 : 26.2 - (i % 2) * 1.4;
@@ -169,7 +173,8 @@ export function spawnWarBattle(
           role,
           col * WAR_TILE_SIZE,
           row * WAR_TILE_SIZE,
-          tribe === playerTribe ? powerScale * 0.96 : powerScale,
+          isAlly ? diff.hpMult * 0.96 : diff.hpMult,
+          isAlly ? diff.dmgMult * 0.96 : diff.dmgMult,
         ),
       );
     }

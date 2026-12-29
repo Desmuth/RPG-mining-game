@@ -3694,7 +3694,7 @@ export class GameEngine {
     this.swingState = null;
 
     const power = computeEquippedPowerLevel(this.weapon, this.pickaxe, this.armor);
-    this.warNpcs = spawnWarBattle(playerTribe, Math.max(1, Math.round(power * 0.45)), this.nextEntityId);
+    this.warNpcs = spawnWarBattle(playerTribe, power, this.nextEntityId);
     this.nextEntityId += this.warNpcs.length + 1;
     this.warEnemiesDefeated = 0;
 
@@ -5905,6 +5905,16 @@ export class GameEngine {
             this.dealAbilityDamage(enemy, rawDashDmg, '#38bdf8', 'Dash');
           }
         }
+      } else if (this.zone === 'war' && this.tribeState.tribeId) {
+        const playerTribe = this.tribeState.tribeId;
+        for (const npc of this.warNpcs) {
+          if (npc.tribe === playerTribe || npc.state === 'ko' || npc.hp <= 0 || this.dashHitIds.has(npc.id)) continue;
+          if (Math.hypot(npc.x - this.px, npc.y - this.py) <= npc.radius + this.pRadius + 14) {
+            this.dashHitIds.add(npc.id);
+            const rawDashDmg = Math.max(1, Math.round((this.weapon.damage || 16) * 1.5));
+            this.dealWarNpcAbilityDamage(npc, rawDashDmg, '#38bdf8', 'Dash');
+          }
+        }
       }
     } else if (this.rollTimer > 0) {
       // Dodge Roll movement with brief i-frames
@@ -5929,17 +5939,27 @@ export class GameEngine {
     }
 
     // Great Axe Whirlwind spinning AoE hits while moving freely
-    if (this.spinTimer > 0 && this.isCombatZone()) {
+    if (this.spinTimer > 0 && (this.isCombatZone() || this.zone === 'war')) {
       this.spinTickAccum += dt;
       if (this.spinTickAccum >= 0.34) {
         this.spinTickAccum -= 0.34;
         sound.playSwing(false);
         const spinRange = 76;
         const rawSpinDmg = Math.max(1, Math.round((this.weapon.damage || 22) * 0.95));
-        for (const enemy of this.enemies) {
-          if (enemy.state === 'ko' || enemy.hp <= 0) continue;
-          if (Math.hypot(enemy.x - this.px, enemy.y - this.py) <= spinRange + enemy.radius) {
-            this.dealAbilityDamage(enemy, rawSpinDmg, '#fb923c', 'Spin');
+        if (this.isCombatZone()) {
+          for (const enemy of this.enemies) {
+            if (enemy.state === 'ko' || enemy.hp <= 0) continue;
+            if (Math.hypot(enemy.x - this.px, enemy.y - this.py) <= spinRange + enemy.radius) {
+              this.dealAbilityDamage(enemy, rawSpinDmg, '#fb923c', 'Spin');
+            }
+          }
+        } else if (this.zone === 'war' && this.tribeState.tribeId) {
+          const playerTribe = this.tribeState.tribeId;
+          for (const npc of this.warNpcs) {
+            if (npc.tribe === playerTribe || npc.state === 'ko' || npc.hp <= 0) continue;
+            if (Math.hypot(npc.x - this.px, npc.y - this.py) <= spinRange + npc.radius) {
+              this.dealWarNpcAbilityDamage(npc, rawSpinDmg, '#fb923c', 'Spin');
+            }
           }
         }
       }
@@ -6015,6 +6035,7 @@ export class GameEngine {
 
     if (this.zone === 'war') {
       this.updateWarBattle(dt);
+      this.updateHazards(dt);
     }
 
     if (this.isCombatZone()) {
@@ -6349,10 +6370,11 @@ export class GameEngine {
       this.spawnBurst(this.px, this.py, 12, '#fb923c', '#fde047');
       this.addTrauma(0.2);
     } else if (wt === 'katana') {
-      // Blink Slash: teleport to nearest living enemy and deliver 1.5x base damage
+      // Blink Slash: teleport to nearest living enemy (or opposing Tribe War NPC) and deliver 1.5x base damage
       const startX = this.px;
       const startY = this.py;
       let nearest: Enemy | null = null;
+      let nearestWarNpc: WarNpc | null = null;
       let nearestDist = 290;
       if (this.isCombatZone()) {
         for (const e of this.enemies) {
@@ -6361,6 +6383,16 @@ export class GameEngine {
           if (d < nearestDist) {
             nearestDist = d;
             nearest = e;
+          }
+        }
+      } else if (this.zone === 'war' && this.tribeState.tribeId) {
+        const playerTribe = this.tribeState.tribeId;
+        for (const npc of this.warNpcs) {
+          if (npc.tribe === playerTribe || npc.state === 'ko' || npc.hp <= 0) continue;
+          const d = Math.hypot(npc.x - this.px, npc.y - this.py);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearestWarNpc = npc;
           }
         }
       }
@@ -6380,6 +6412,25 @@ export class GameEngine {
         const rawKatanaDmg = Math.max(1, Math.round((this.weapon.damage || 20) * 1.5));
         this.dealAbilityDamage(nearest, rawKatanaDmg, '#c084fc', 'Blink');
         this.swingAngle = Math.atan2(nearest.y - this.py, nearest.x - this.px);
+        this.swingTool = 'weapon';
+        this.swingDuration = 0.2;
+        this.swingTimer = 0.2;
+      } else if (nearestWarNpc) {
+        const ang = Math.atan2(this.py - nearestWarNpc.y, this.px - nearestWarNpc.x);
+        const targetX = nearestWarNpc.x + Math.cos(ang) * (nearestWarNpc.radius + 14);
+        const targetY = nearestWarNpc.y + Math.sin(ang) * (nearestWarNpc.radius + 14);
+        if (!this.isPointBlocked(targetX, targetY)) {
+          this.px = targetX;
+          this.py = targetY;
+        } else if (!this.isPointBlocked(nearestWarNpc.x, nearestWarNpc.y)) {
+          this.px = nearestWarNpc.x;
+          this.py = nearestWarNpc.y;
+        }
+        this.pFacing = nearestWarNpc.x >= this.px ? 1 : -1;
+        this.invulnTimer = Math.max(this.invulnTimer, 0.22);
+        const rawKatanaDmg = Math.max(1, Math.round((this.weapon.damage || 20) * 1.5));
+        this.dealWarNpcAbilityDamage(nearestWarNpc, rawKatanaDmg, '#c084fc', 'Blink');
+        this.swingAngle = Math.atan2(nearestWarNpc.y - this.py, nearestWarNpc.x - this.px);
         this.swingTool = 'weapon';
         this.swingDuration = 0.2;
         this.swingTimer = 0.2;
@@ -6463,6 +6514,27 @@ export class GameEngine {
     }
   }
 
+  private dealWarNpcAbilityDamage(
+    npc: WarNpc,
+    rawBaseDamage: number,
+    fxColor: string,
+    label: string,
+  ): void {
+    if (npc.state === 'ko' || npc.hp <= 0) return;
+    const rb = this.getRaceBonuses();
+    const gem = this.weapon.infusedGem ?? null;
+    const rawElem = gem ? Math.round(getGemElementalDamage(gem) * rb.gemDamageMult) : 0;
+    const total = Math.max(1, Math.round(rawBaseDamage * rb.damageMult) + rawElem);
+    const dx = npc.x - this.px;
+    const dy = npc.y - this.py;
+    this.damageWarNpc(npc, total, dx, dy, fxColor, label);
+    this.addTrauma(npc.hp <= 0 ? 0.34 : 0.16);
+    if (gem && gem.type === 'onyx' && rawElem > 0) {
+      const aimAngle = Math.atan2(dy, dx);
+      this.triggerOnyxGravityPulse(aimAngle, rawElem, Boolean(gem.evolved));
+    }
+  }
+
   private triggerOnyxGravityPulse(
     aimAngle: number,
     rawElementalDamage: number,
@@ -6542,6 +6614,47 @@ export class GameEngine {
       }
     });
 
+    // Also pull & damage opposing Tribe War NPCs (and reflect enemy arrows) in War zone
+    if (this.zone === 'war' && this.tribeState.tribeId) {
+      const playerTribe = this.tribeState.tribeId;
+      for (const wp of this.warProjectiles) {
+        if (wp.tribe === playerTribe) continue;
+        const dCluster = Math.hypot(wp.x - cx, wp.y - cy);
+        const dPlayer = Math.hypot(wp.x - this.px, wp.y - this.py);
+        if (dCluster <= pullRadius || dPlayer <= 115) {
+          wp.vx = -wp.vx * 1.4;
+          wp.vy = -wp.vy * 1.4;
+          wp.tribe = playerTribe;
+          wp.color = evolved ? '#f5d0fe' : '#c7d2fe';
+          wp.life = Math.max(wp.life, 2.0);
+          wp.damage = Math.max(wp.damage, Math.round(rawElementalDamage * 1.35 + wp.damage * 0.85));
+          this.spawnBurst(wp.x, wp.y, 7, wp.color, '#ffffff');
+          this.spawnFloatingText(wp.x, wp.y - 12, 'Reflected!', '#c7d2fe');
+        }
+      }
+      for (const npc of this.warNpcs) {
+        if (npc.tribe === playerTribe || npc.state === 'ko' || npc.hp <= 0) continue;
+        const d = Math.hypot(npc.x - cx, npc.y - cy);
+        if (d <= pullRadius + npc.radius) {
+          const pullStep = Math.min(28, d * 0.45);
+          const tx = npc.x + ((cx - npc.x) / Math.max(1, d)) * pullStep;
+          const ty = npc.y + ((cy - npc.y) / Math.max(1, d)) * pullStep;
+          if (!isWarPointBlocked(tx, ty)) {
+            npc.x = tx;
+            npc.y = ty;
+          }
+          this.damageWarNpc(
+            npc,
+            pulseDmgBase,
+            cx - npc.x,
+            cy - npc.y,
+            evolved ? '#e879f9' : '#a5b4fc',
+            'Pull',
+          );
+        }
+      }
+    }
+
     // Visual gravity vortex ring
     this.hazards.push({
       id: this.nextEntityId++,
@@ -6618,6 +6731,21 @@ export class GameEngine {
             );
           }
         }
+      } else if (this.zone === 'war' && this.tribeState.tribeId) {
+        const playerTribe = this.tribeState.tribeId;
+        const hitSet = dg.phase === 'out' ? dg.outHitIds : dg.backHitIds;
+        for (const npc of this.warNpcs) {
+          if (npc.tribe === playerTribe || npc.state === 'ko' || npc.hp <= 0 || hitSet.has(npc.id)) continue;
+          if (Math.hypot(npc.x - dg.x, npc.y - dg.y) <= npc.radius + 11) {
+            hitSet.add(npc.id);
+            this.dealWarNpcAbilityDamage(
+              npc,
+              dg.damage,
+              dg.isCosmic ? '#e879f9' : '#34d399',
+              dg.phase === 'out' ? 'Throw' : 'Return',
+            );
+          }
+        }
       }
     }
   }
@@ -6656,7 +6784,7 @@ export class GameEngine {
   }
 
   private processSwingHits(): void {
-    if (!this.isCombatZone()) return;
+    if (!this.isCombatZone() && this.zone !== 'war') return;
     const isPick = this.swingTool === 'pickaxe';
     const wtCfg = WEAPON_TYPE_STATS[getWeaponType(this.weapon)];
     const reach = isPick ? 48 : (this.weapon.range || wtCfg.range);
@@ -6732,8 +6860,13 @@ export class GameEngine {
         this.swingHitIds.add(npc.id);
         hitEnemyWithWeapon = true;
         const rb = this.getRaceBonuses();
-        const boostedDmg = Math.max(8, Math.round((this.weapon.damage || 16) * rb.damageMult));
+        const gem = this.weapon.infusedGem ?? null;
+        const elemDmg = gem ? Math.round(getGemElementalDamage(gem) * rb.gemDamageMult) : 0;
+        const boostedDmg = Math.max(8, Math.round((this.weapon.damage || 16) * rb.damageMult) + elemDmg);
         this.damageWarNpc(npc, boostedDmg, dx, dy, '#fde047');
+        if (gem && gem.type === 'onyx' && elemDmg > 0) {
+          this.triggerOnyxGravityPulse(Math.atan2(dy, dx), elemDmg, Boolean(gem.evolved));
+        }
       }
     }
 
@@ -8257,6 +8390,7 @@ export class GameEngine {
     dirX: number,
     dirY: number,
     color: string,
+    label?: string,
   ): void {
     if (npc.state === 'ko' || npc.hp <= 0) return;
     const dmg = Math.max(1, Math.round(rawDmg));
@@ -8269,7 +8403,7 @@ export class GameEngine {
       npc.x -= (dirX / len) * 5;
       npc.y -= (dirY / len) * 5;
     }
-    this.spawnFloatingText(npc.x, npc.y - 18, `-${dmg}`, color);
+    this.spawnFloatingText(npc.x, npc.y - 18, label ? `${label} ${dmg}` : `-${dmg}`, color);
     this.spawnBurst(npc.x, npc.y, npc.hp <= 0 ? 16 : 6, npc.tribe === 'red' ? '#f87171' : '#60a5fa', '#fef08a');
     sound.playEnemyHit(npc.hp <= 0);
     if (npc.hp <= 0) {

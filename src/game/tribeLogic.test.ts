@@ -21,6 +21,7 @@ import {
   joinTribe,
   normalizeTribeState,
 } from './tribeLogic';
+import { getSpaceDifficultyMult } from './spaceLogic';
 import { getWarExitPortal, getWarSpawnPoint, isWarPointBlocked, spawnWarBattle } from './tribeWar';
 import type { ForgedGearItem } from './types';
 
@@ -150,10 +151,22 @@ test('normalizeTribeState cleans invalid values safely and war map spawns both t
   assert.deepEqual(clean.claimedPassLevels, [1, 2]);
   assert.equal(clean.warWins, 3);
 
-  const npcs = spawnWarBattle('red', 4, 1);
+  const npcs = spawnWarBattle('red', 50, 1);
   assert.ok(npcs.some((n) => n.tribe === 'red'));
   assert.ok(npcs.some((n) => n.tribe === 'blue'));
   assert.ok(npcs.some((n) => n.tribe === 'blue' && n.role === 'captain'));
   assert.equal(isWarPointBlocked(getWarSpawnPoint('red').x, getWarSpawnPoint('red').y), false);
   assert.equal(isWarPointBlocked(getWarExitPortal('blue').x, getWarExitPortal('blue').y), false);
+
+  // Exact same gear-power scaling formula as Space
+  const lowCap = spawnWarBattle('red', 40, 1).find((n) => n.tribe === 'blue' && n.role === 'captain')!;
+  const highCap = spawnWarBattle('red', 250, 1).find((n) => n.tribe === 'blue' && n.role === 'captain')!;
+  const lowMult = getSpaceDifficultyMult(40, 0);
+  const highMult = getSpaceDifficultyMult(250, 0);
+  assert.equal(lowCap.maxHp, Math.round(200 * lowMult.hpMult));
+  assert.equal(lowCap.damage, Math.round(22 * lowMult.dmgMult));
+  assert.equal(highCap.maxHp, Math.round(200 * highMult.hpMult));
+  assert.equal(highCap.damage, Math.round(22 * highMult.dmgMult));
+  assert.ok(highCap.maxHp > lowCap.maxHp * 2.5);
+  assert.ok(highCap.damage > lowCap.damage * 1.5);
 });

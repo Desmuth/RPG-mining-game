@@ -220,3 +220,15 @@ test('Skin Gacha respects 3% major, 10% minor, 87% currency branches and refunds
   assert.equal(cur.result?.kind, 'gold');
   assert.ok((cur.result?.goldAmount ?? 0) > 0);
 });
+
+test('every catalog skin has a unique custom silhouette shape instead of color swaps', async () => {
+  const { getSkinShapeKind } = await import('./skinArt');
+  const seen = new Set<string>();
+  for (const skin of SKINS_CATALOG) {
+    const shape = getSkinShapeKind(skin.id);
+    assert.ok(shape, `skin ${skin.id} must define a custom shape silhouette`);
+    assert.ok(!seen.has(shape!), `duplicate silhouette shape ${shape} on ${skin.id}`);
+    seen.add(shape!);
+  }
+  assert.equal(seen.size, SKINS_CATALOG.length);
+});

@@ -87,6 +87,103 @@
     0 -1px 0 #120d10;
 }
 
+@keyframes gacha-rumble {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  10% { transform: translate(-5px, 2px) rotate(-2.4deg); }
+  20% { transform: translate(6px, -3px) rotate(2.6deg); }
+  30% { transform: translate(-6px, -1px) rotate(-2.8deg); }
+  40% { transform: translate(7px, 2px) rotate(3deg); }
+  50% { transform: translate(-7px, -2px) rotate(-3.2deg); }
+  60% { transform: translate(6px, 3px) rotate(2.8deg); }
+  70% { transform: translate(-6px, 1px) rotate(-2.4deg); }
+  80% { transform: translate(5px, -2px) rotate(2deg); }
+  90% { transform: translate(-3px, 1px) rotate(-1deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
+}
+
+@keyframes gacha-nudge {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  25% { transform: translate(-2px, -2px) rotate(-0.9deg); }
+  55% { transform: translate(2px, 1px) rotate(0.9deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
+}
+
+@keyframes gacha-crank-once {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes gacha-crank-fast {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(1080deg); }
+}
+
+@keyframes gacha-ball-drop {
+  0% { transform: translateY(-26px) scale(0.55); opacity: 0; }
+  20% { opacity: 1; }
+  55% { transform: translateY(10px) scale(1.06, 0.88); opacity: 1; }
+  72% { transform: translateY(-4px) scale(0.96, 1.04); }
+  86% { transform: translateY(5px) scale(1.02, 0.96); }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+@keyframes gacha-ball-spit {
+  0% {
+    transform: translate(0, -18px) scale(0.45) rotate(0deg);
+    opacity: 0;
+  }
+  18% { opacity: 1; }
+  52% {
+    transform: translate(var(--ball-mid-x, 12px), var(--ball-arc-y, -28px)) scale(1.05) rotate(220deg);
+    opacity: 1;
+  }
+  80% {
+    transform: translate(var(--ball-end-x, 24px), 6px) scale(1.08, 0.86) rotate(400deg);
+  }
+  92% {
+    transform: translate(var(--ball-end-x, 24px), -4px) scale(0.96, 1.04) rotate(450deg);
+  }
+  100% {
+    transform: translate(var(--ball-end-x, 24px), 0) scale(1) rotate(480deg);
+    opacity: 1;
+  }
+}
+
+@keyframes gacha-dome-chaos {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(var(--cx, 6px), calc(var(--cy, -8px) * 1.1)); }
+  50% { transform: translate(calc(var(--cx, 6px) * -0.9), var(--cy, -12px)); }
+  75% { transform: translate(calc(var(--cx, 6px) * 0.6), calc(var(--cy, -8px) * 0.4)); }
+}
+
+.gacha-rumble {
+  animation: gacha-rumble 0.22s linear infinite;
+}
+
+.gacha-nudge {
+  animation: gacha-nudge 0.45s ease-out;
+}
+
+.gacha-crank-once {
+  animation: gacha-crank-once 0.55s cubic-bezier(0.35, 0.05, 0.25, 1) forwards;
+}
+
+.gacha-crank-fast {
+  animation: gacha-crank-fast 1.05s cubic-bezier(0.3, 0.05, 0.2, 1) forwards;
+}
+
+.gacha-ball-drop {
+  animation: gacha-ball-drop 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gacha-ball-spit {
+  animation: gacha-ball-spit 0.68s cubic-bezier(0.22, 0.9, 0.32, 1) both;
+}
+
+.gacha-dome-chaos {
+  animation: gacha-dome-chaos 0.16s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;

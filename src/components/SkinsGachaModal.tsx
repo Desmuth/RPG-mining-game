@@ -1,10 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Coins, Gift, Snowflake, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Coins, Gift, Snowflake, X } from 'lucide-react';
 import {
   GACHA_COIN_EXCHANGE,
-  GACHA_CURRENCY_CHANCE,
-  GACHA_MAJOR_CHANCE,
-  GACHA_MINOR_CHANCE,
   SKINS_CATALOG,
   SKIN_SLOT_LABELS,
   SKIN_SLOT_ORDER,
@@ -13,6 +10,8 @@ import {
   type SkinSlot,
 } from '../game/seasonsAndSkins';
 import type { HudSnapshot } from '../game/types';
+import { GachaMachineView, type GachaAnimPhase } from './GachaMachineView';
+import { EquippedCharacterPreview, SkinPixelPreview } from './SkinPixelPreview';
 
 interface SkinsGachaModalProps {
   hud: HudSnapshot;
@@ -44,6 +43,20 @@ export const SkinsGachaModal: React.FC<SkinsGachaModalProps> = ({
   const [tab, setTab] = useState<ModalTab>('wardrobe');
   const [selectedSlot, setSelectedSlot] = useState<'all' | SkinSlot>('all');
   const [pullResults, setPullResults] = useState<GachaPullResult[]>([]);
+  const [gachaPhase, setGachaPhase] = useState<GachaAnimPhase>('idle');
+  const [pullSeq, setPullSeq] = useState(0);
+  const timersRef = useRef<number[]>([]);
+
+  const clearAnimTimers = () => {
+    for (const id of timersRef.current) {
+      window.clearTimeout(id);
+    }
+    timersRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => clearAnimTimers();
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -58,7 +71,7 @@ export const SkinsGachaModal: React.FC<SkinsGachaModalProps> = ({
   }, [onClose]);
 
   const ownedSet = useMemo(() => new Set(hud.ownedSkinIds ?? []), [hud.ownedSkinIds]);
-  const equipped = hud.equippedSkins ?? {};
+  const equipped = (hud.equippedSkins ?? {}) as Partial<Record<SkinSlot, string>>;
   const gachaCoins = hud.gachaCoins ?? 0;
   const gemFragments = hud.gemFragments ?? 0;
 
@@ -78,10 +91,47 @@ export const SkinsGachaModal: React.FC<SkinsGachaModalProps> = ({
 
   const handlePull = (count: number) => {
     const res = onRollGacha(count);
-    if (res.length > 0) {
-      setPullResults(res);
+    if (res.length === 0) return;
+
+    clearAnimTimers();
+    setPullResults(res);
+    setPullSeq((n) => n + 1);
+
+    if (res.length === 1) {
+      setGachaPhase('pulling_1');
+      timersRef.current.push(
+        window.setTimeout(() => {
+          setGachaPhase('done');
+        }, 880),
+      );
+    } else {
+      setGachaPhase('rumbling_10');
+      timersRef.current.push(
+        window.setTimeout(() => {
+          setGachaPhase('dispensing_10');
+        }, 1050),
+      );
+      timersRef.current.push(
+        window.setTimeout(() => {
+          setGachaPhase('done');
+        }, 2550),
+      );
     }
   };
+
+  const handleSkipAnim = () => {
+    clearAnimTimers();
+    setGachaPhase(pullResults.length > 0 ? 'done' : 'idle');
+  };
+
+  const activePreviewToolSlot: SkinSlot | null =
+    selectedSlot === 'weapon_sword' ||
+    selectedSlot === 'weapon_katana' ||
+    selectedSlot === 'weapon_dagger' ||
+    selectedSlot === 'weapon_greataxe' ||
+    selectedSlot === 'pickaxe'
+      ? selectedSlot
+      : null;
 
   return (
     <div
@@ -92,7 +142,7 @@ export const SkinsGachaModal: React.FC<SkinsGachaModalProps> = ({
     >
       <div
         data-testid="skins-gacha-modal"
-        className="hearth-panel w-full max-w-5xl h-[88vh] max-h-[780px] flex flex-col overflow-hidden"
+        className="hearth-panel w-full max-w-5xl h-[90vh] max-h-[820px] flex flex-col overflow-hidden"
       >
         {/* Header + Season Banner */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[#4d3f39] bg-[#161a24]">
@@ -172,139 +222,149 @@ export const SkinsGachaModal: React.FC<SkinsGachaModalProps> = ({
 
         {/* Wardrobe Tab */}
         {tab === 'wardrobe' && (
-          <div className="flex-1 min-h-0 flex flex-col p-4 sm:p-5 gap-3 overflow-hidden">
-            {/* Slot filter buttons */}
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setSelectedSlot('all')}
-                className={`px-2.5 py-1 font-pixel text-[10px] border cursor-pointer ${
-                  selectedSlot === 'all'
-                    ? 'bg-[#3b291a] border-[#fde047] text-[#fde047]'
-                    : 'bg-[#1a1310] border-[#4d3f39] text-[#d6c7b8]'
-                }`}
-              >
-                All Slots
-              </button>
-              {SKIN_SLOT_ORDER.map((slot) => {
-                const isEquipped = Boolean(equipped[slot]);
-                return (
-                  <button
-                    key={slot}
-                    type="button"
-                    data-testid={`skin-slot-filter-${slot}`}
-                    onClick={() => setSelectedSlot(slot)}
-                    className={`px-2.5 py-1 font-pixel text-[10px] border cursor-pointer flex items-center gap-1 ${
-                      selectedSlot === slot
-                        ? 'bg-[#0c4a6e] border-[#67e8f9] text-[#e0f2fe]'
-                        : 'bg-[#1a1310] border-[#4d3f39] text-[#d6c7b8] hover:border-[#67e8f9]/60'
-                    }`}
-                  >
-                    <span>{SKIN_SLOT_LABELS[slot]}</span>
-                    {isEquipped && <span className="w-1.5 h-1.5 bg-[#4ade80] inline-block" />}
-                  </button>
-                );
-              })}
+          <div className="flex-1 min-h-0 flex flex-col md:flex-row p-4 sm:p-5 gap-4 overflow-hidden">
+            {/* Live Equipped Character Preview */}
+            <div className="hearth-slot p-3 border-[#67e8f9]/40 bg-[#101622] flex md:flex-col items-center justify-center md:justify-start gap-3 shrink-0 md:w-[172px]">
+              <EquippedCharacterPreview
+                equippedSkins={equipped}
+                baseArmorColor={hud.armor.color}
+                baseArmorAccent={hud.armor.accentColor}
+                activeToolSlot={activePreviewToolSlot}
+                size={132}
+              />
+              <div className="space-y-1 text-left md:text-center min-w-0 w-full">
+                <div className="font-pixel text-[11px] text-[#fef08a]">Live Preview</div>
+                <p className="text-[10px] text-[#94a3b8] leading-snug">
+                  Equip head, armor, cloak, weapon &amp; pickaxe skins to see unique shapes and VFX.
+                </p>
+                <div className="text-[10px] font-pixel text-[#67e8f9] pt-0.5">
+                  {Object.keys(equipped).length} Equipped
+                </div>
+              </div>
             </div>
 
-            {/* Skins Grid */}
-            <div className="flex-1 min-h-0 overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {filteredSkins.map((skin) => {
-                const owned = ownedSet.has(skin.id);
-                const isEquipped = equipped[skin.slot] === skin.id;
-                const isMajor = skin.rarity === 'major';
+            <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+              {/* Slot filter buttons */}
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSlot('all')}
+                  className={`px-2.5 py-1 font-pixel text-[10px] border cursor-pointer ${
+                    selectedSlot === 'all'
+                      ? 'bg-[#3b291a] border-[#fde047] text-[#fde047]'
+                      : 'bg-[#1a1310] border-[#4d3f39] text-[#d6c7b8]'
+                  }`}
+                >
+                  All Slots
+                </button>
+                {SKIN_SLOT_ORDER.map((slot) => {
+                  const isEquipped = Boolean(equipped[slot]);
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      data-testid={`skin-slot-filter-${slot}`}
+                      onClick={() => setSelectedSlot(slot)}
+                      className={`px-2.5 py-1 font-pixel text-[10px] border cursor-pointer flex items-center gap-1 ${
+                        selectedSlot === slot
+                          ? 'bg-[#0c4a6e] border-[#67e8f9] text-[#e0f2fe]'
+                          : 'bg-[#1a1310] border-[#4d3f39] text-[#d6c7b8] hover:border-[#67e8f9]/60'
+                      }`}
+                    >
+                      <span>{SKIN_SLOT_LABELS[slot]}</span>
+                      {isEquipped && <span className="w-1.5 h-1.5 bg-[#4ade80] inline-block" />}
+                    </button>
+                  );
+                })}
+              </div>
 
-                return (
-                  <div
-                    key={skin.id}
-                    data-testid={`skin-card-${skin.id}`}
-                    className={`p-3 border flex flex-col justify-between gap-2.5 ${
-                      isEquipped
-                        ? 'border-[#4ade80] bg-[#0e2217]'
-                        : isMajor
-                          ? 'border-[#facc15]/80 bg-[#1f1829]'
-                          : 'border-[#4d3f39] bg-[#1a141c]'
-                    } ${owned ? '' : 'opacity-70'}`}
-                  >
-                    <div className="flex items-start gap-3">
-                      {/* Swatch preview */}
-                      <div
-                        className="w-12 h-12 shrink-0 border-2 relative overflow-hidden"
-                        style={{
-                          backgroundColor: skin.primaryColor,
-                          borderColor: isMajor ? '#facc15' : skin.accentColor,
-                        }}
-                      >
-                        <div
-                          className="absolute inset-x-0 bottom-0 h-4"
-                          style={{ backgroundColor: skin.secondaryColor }}
-                        />
-                        <div
-                          className="absolute top-1.5 right-1.5 w-3 h-3"
-                          style={{ backgroundColor: skin.accentColor }}
-                        />
-                        {isMajor && (
-                          <Sparkles className="w-3.5 h-3.5 text-[#fef08a] absolute top-1 left-1" />
-                        )}
-                      </div>
+              {/* Skins Grid */}
+              <div className="flex-1 min-h-0 overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {filteredSkins.map((skin) => {
+                  const owned = ownedSet.has(skin.id);
+                  const isEquipped = equipped[skin.slot] === skin.id;
+                  const isMajor = skin.rarity === 'major';
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className={`text-[9px] font-pixel uppercase px-1.5 py-0.5 border ${
-                              isMajor
-                                ? 'border-[#facc15] bg-[#422006] text-[#fde047]'
-                                : 'border-[#64748b] bg-[#1e293b] text-[#cbd5e1]'
-                            }`}
-                          >
-                            {isMajor ? '★ Major' : 'Minor'}
-                          </span>
-                          <span className="text-[9px] font-pixel text-[#94a3b8]">
-                            {SKIN_SLOT_LABELS[skin.slot]}
-                          </span>
+                  return (
+                    <div
+                      key={skin.id}
+                      data-testid={`skin-card-${skin.id}`}
+                      className={`p-3 border flex flex-col justify-between gap-2.5 ${
+                        isEquipped
+                          ? 'border-[#4ade80] bg-[#0e2217]'
+                          : isMajor
+                            ? 'border-[#facc15]/80 bg-[#1f1829]'
+                            : 'border-[#4d3f39] bg-[#1a141c]'
+                      } ${owned ? '' : 'opacity-80'}`}
+                    >
+                      <div className="flex items-start gap-3">
+                        {/* Crisp live pixel silhouette preview */}
+                        <div
+                          className={`w-16 h-16 shrink-0 border-2 flex items-center justify-center bg-[#0f131f] overflow-hidden ${
+                            isMajor ? 'border-[#facc15]' : 'border-[#475569]'
+                          }`}
+                        >
+                          <SkinPixelPreview skin={skin} size={58} />
                         </div>
-                        <div className="font-pixel text-xs text-[#fef3c7] mt-1 truncate">
-                          {skin.name}
-                        </div>
-                        <p className="text-[11px] text-[#b9afa5] leading-snug mt-0.5">
-                          {skin.description}
-                        </p>
-                        {skin.vfx !== 'none' && (
-                          <div className="inline-block mt-1 px-1.5 py-0.5 text-[9px] font-pixel border border-[#67e8f9]/60 bg-[#083344]/80 text-[#67e8f9]">
-                            {VFX_BADGE_LABELS[skin.vfx] ?? skin.vfx}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`text-[9px] font-pixel uppercase px-1.5 py-0.5 border ${
+                                isMajor
+                                  ? 'border-[#facc15] bg-[#422006] text-[#fde047]'
+                                  : 'border-[#64748b] bg-[#1e293b] text-[#cbd5e1]'
+                              }`}
+                            >
+                              {isMajor ? '★ Major' : 'Minor'}
+                            </span>
+                            <span className="text-[9px] font-pixel text-[#94a3b8]">
+                              {SKIN_SLOT_LABELS[skin.slot]}
+                            </span>
                           </div>
+                          <div className="font-pixel text-xs text-[#fef3c7] mt-1 truncate">
+                            {skin.name}
+                          </div>
+                          <p className="text-[11px] text-[#b9afa5] leading-snug mt-0.5">
+                            {skin.description}
+                          </p>
+                          {skin.vfx !== 'none' && (
+                            <div className="inline-block mt-1 px-1.5 py-0.5 text-[9px] font-pixel border border-[#67e8f9]/60 bg-[#083344]/80 text-[#67e8f9]">
+                              {VFX_BADGE_LABELS[skin.vfx] ?? skin.vfx}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-white/10">
+                        {!owned ? (
+                          <span className="text-[10px] font-pixel text-[#94a3b8]">
+                            Tribal Pass / Gacha
+                          </span>
+                        ) : isEquipped ? (
+                          <button
+                            type="button"
+                            data-testid={`unequip-skin-${skin.id}`}
+                            onClick={() => onUnequipSlot(skin.slot)}
+                            className="px-3 py-1 font-pixel text-[10px] bg-[#166534] hover:bg-[#15803d] border border-[#86efac] text-[#dcfce7] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3 h-3" /> Equipped (Remove)
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid={`equip-skin-${skin.id}`}
+                            onClick={() => onEquipSkin(skin.id)}
+                            className="px-3 py-1 font-pixel text-[10px] bg-[#0284c7] hover:bg-[#0ea5e9] border border-[#bae6fd] text-white cursor-pointer"
+                          >
+                            Equip
+                          </button>
                         )}
                       </div>
                     </div>
-
-                    <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-white/10">
-                      {!owned ? (
-                        <span className="text-[10px] font-pixel text-[#94a3b8]">
-                          Tribal Pass / Gacha
-                        </span>
-                      ) : isEquipped ? (
-                        <button
-                          type="button"
-                          data-testid={`unequip-skin-${skin.id}`}
-                          onClick={() => onUnequipSlot(skin.slot)}
-                          className="px-3 py-1 font-pixel text-[10px] bg-[#166534] hover:bg-[#15803d] border border-[#86efac] text-[#dcfce7] flex items-center gap-1 cursor-pointer"
-                        >
-                          <Check className="w-3 h-3" /> Equipped (Remove)
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          data-testid={`equip-skin-${skin.id}`}
-                          onClick={() => onEquipSkin(skin.id)}
-                          className="px-3 py-1 font-pixel text-[10px] bg-[#0284c7] hover:bg-[#0ea5e9] border border-[#bae6fd] text-white cursor-pointer"
-                        >
-                          Equip
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
@@ -312,63 +372,18 @@ export const SkinsGachaModal: React.FC<SkinsGachaModalProps> = ({
         {/* Gacha Machine Tab */}
         {tab === 'gacha' && (
           <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
-            {/* Machine Banner + Odds */}
-            <div className="hearth-slot p-4 border-[#facc15]/60 bg-[#1a1324] flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-[#fde047]" />
-                  <h3 className="font-pixel text-base text-[#fef08a]">
-                    Winter &amp; Christmas Gacha
-                  </h3>
-                </div>
-                <p className="text-xs text-[#e2e8f0]">
-                  Spend Gacha Coins for cosmetic skins &amp; bonus crafting materials. Duplicates automatically refund Gem Fragments + Gold!
-                </p>
-                <div className="flex flex-wrap items-center gap-2 pt-1 text-[10px] font-pixel">
-                  <span className="px-2 py-0.5 border border-[#facc15] bg-[#422006] text-[#fde047]">
-                    {Math.round(GACHA_MAJOR_CHANCE * 100)}% Major Seasonal Skin (VFX)
-                  </span>
-                  <span className="px-2 py-0.5 border border-[#38bdf8] bg-[#082f49] text-[#7dd3fc]">
-                    {Math.round(GACHA_MINOR_CHANCE * 100)}% Minor Skin
-                  </span>
-                  <span className="px-2 py-0.5 border border-[#94a3b8] bg-[#1e293b] text-[#cbd5e1]">
-                    {Math.round(GACHA_CURRENCY_CHANCE * 100)}% Gold / Essences / Shards
-                  </span>
-                </div>
-              </div>
+            <GachaMachineView
+              phase={gachaPhase}
+              results={pullResults}
+              pullSeq={pullSeq}
+              gachaCoins={gachaCoins}
+              onPull1={() => handlePull(1)}
+              onPull10={() => handlePull(10)}
+              onSkip={handleSkipAnim}
+            />
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  data-testid="gacha-pull-1"
-                  disabled={gachaCoins < 1}
-                  onClick={() => handlePull(1)}
-                  className={`px-4 py-3 font-pixel text-xs border-2 transition-colors whitespace-nowrap ${
-                    gachaCoins >= 1
-                      ? 'bg-[#7e22ce] hover:bg-[#9333ea] border-[#fef08a] text-white font-bold cursor-pointer'
-                      : 'bg-[#1a151c] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
-                  }`}
-                >
-                  Pull ×1 (1 Coin)
-                </button>
-                <button
-                  type="button"
-                  data-testid="gacha-pull-10"
-                  disabled={gachaCoins < 10}
-                  onClick={() => handlePull(10)}
-                  className={`px-4 py-3 font-pixel text-xs border-2 transition-colors whitespace-nowrap ${
-                    gachaCoins >= 10
-                      ? 'bg-[#d97706] hover:bg-[#f59e0b] border-[#fef08a] text-[#140e0a] font-bold cursor-pointer'
-                      : 'bg-[#1a151c] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
-                  }`}
-                >
-                  Pull ×10 (10 Coins)
-                </button>
-              </div>
-            </div>
-
-            {/* Latest Pull Results */}
-            {pullResults.length > 0 && (
+            {/* Latest Pull Results (revealed once capsules land!) */}
+            {pullResults.length > 0 && gachaPhase === 'done' && (
               <div
                 data-testid="gacha-results"
                 className="hearth-slot p-4 border-[#67e8f9]/60 bg-[#101824] space-y-2.5"
@@ -392,13 +407,9 @@ export const SkinsGachaModal: React.FC<SkinsGachaModalProps> = ({
                         }`}
                       >
                         {res.skin ? (
-                          <div
-                            className="w-8 h-8 border shrink-0"
-                            style={{
-                              backgroundColor: res.skin.primaryColor,
-                              borderColor: res.skin.accentColor,
-                            }}
-                          />
+                          <div className="w-11 h-11 border border-white/25 bg-[#0f131f] flex items-center justify-center shrink-0">
+                            <SkinPixelPreview skin={res.skin} size={40} />
+                          </div>
                         ) : (
                           <Gift className="w-5 h-5 shrink-0 text-[#fde047]" />
                         )}

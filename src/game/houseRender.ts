@@ -1073,6 +1073,10 @@ export function drawActiveSwingRider(
   angle: number,
   riderSprite: HTMLCanvasElement,
   omega: number,
+  options?: {
+    drawBack?: (c: CanvasRenderingContext2D) => void;
+    drawFront?: (c: CanvasRenderingContext2D) => void;
+  },
 ): void {
   const def = getFurnitureDef('garden_swing');
   const w = def.tileW * TILE_SIZE;
@@ -1117,7 +1121,13 @@ export function drawActiveSwingRider(
   ctx.fillStyle = '#b45309';
   ctx.fillRect(-23, ropeLen - 1, 46, 3);
 
-  ctx.drawImage(riderSprite, -14, ropeLen - 24, 28, 28);
+  ctx.save();
+  ctx.translate(0, ropeLen - 10);
+  options?.drawBack?.(ctx);
+  ctx.drawImage(riderSprite, -14, -14, 28, 28);
+  options?.drawFront?.(ctx);
+  ctx.restore();
+
   ctx.fillStyle = '#f5cfa0';
   ctx.fillRect(-20, ropeLen - 12, 5, 5);
   ctx.fillRect(15, ropeLen - 12, 5, 5);

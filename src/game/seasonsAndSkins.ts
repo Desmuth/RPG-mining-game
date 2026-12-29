@@ -1,4 +1,5 @@
 import type { GemType, OreId, WeaponType } from './types';
+import { drawCustomArmorSkin, drawCustomBodySkin, drawCustomHeadSkin } from './skinArt';
 
 // ============================================================================
 // 1. SEASONS (rotates every 2 months; Season 1 ends at start of March 2027)
@@ -605,104 +606,49 @@ export function getActiveVfxList(
   return Array.from(out);
 }
 
+export function drawPlayerBackSkin(
+  ctx: CanvasRenderingContext2D,
+  equippedSkins: Partial<Record<SkinSlot, string>>,
+  elapsed: number,
+  poolSubmerged: boolean,
+): void {
+  const bodySkin = equippedSkins.body ? getSkinDef(equippedSkins.body) : undefined;
+  if (!bodySkin) return;
+  drawCustomBodySkin(ctx, bodySkin, elapsed, poolSubmerged ? 4 : 0);
+}
+
+export function drawPlayerFrontSkins(
+  ctx: CanvasRenderingContext2D,
+  equippedSkins: Partial<Record<SkinSlot, string>>,
+  elapsed: number,
+  walkFrame: 0 | 1,
+  poolSubmerged: boolean,
+): void {
+  const yShift = poolSubmerged ? 4 : 0;
+  const armorSkin = equippedSkins.armor ? getSkinDef(equippedSkins.armor) : undefined;
+  const headSkin = equippedSkins.head ? getSkinDef(equippedSkins.head) : undefined;
+
+  if (armorSkin) {
+    drawCustomArmorSkin(ctx, armorSkin, elapsed, walkFrame, yShift);
+  }
+  if (headSkin) {
+    drawCustomHeadSkin(ctx, headSkin, elapsed, yShift);
+  }
+}
+
 export function drawPlayerSkinOverlays(
   ctx: CanvasRenderingContext2D,
   equippedSkins: Partial<Record<SkinSlot, string>>,
   elapsed: number,
   facing: number,
   poolSubmerged: boolean,
+  walkFrame: 0 | 1 = 0,
 ): void {
-  const bodySkin = equippedSkins.body ? getSkinDef(equippedSkins.body) : undefined;
-  const headSkin = equippedSkins.head ? getSkinDef(equippedSkins.head) : undefined;
-
-  const yShift = poolSubmerged ? 4 : 0;
-
-  // Body cloak / scarf / mantle
-  if (bodySkin) {
-    ctx.save();
-    ctx.scale(facing, 1);
-    if (bodySkin.id.includes('scarf')) {
-      ctx.fillStyle = bodySkin.primaryColor;
-      ctx.fillRect(-7, -3 + yShift, 14, 4);
-      ctx.fillRect(-8, -1 + yShift, 4, 8);
-      ctx.fillStyle = bodySkin.accentColor;
-      ctx.fillRect(-8, 5 + yShift, 4, 2);
-    } else {
-      // Cloak / Mantle behind shoulders + festive trim
-      ctx.fillStyle = bodySkin.primaryColor;
-      ctx.fillRect(-10, -2 + yShift, 20, 12);
-      ctx.fillStyle = bodySkin.secondaryColor;
-      ctx.fillRect(-10, 7 + yShift, 20, 3);
-      ctx.fillStyle = bodySkin.accentColor;
-      ctx.fillRect(-2, -2 + yShift, 4, 11);
-    }
-    ctx.restore();
-  }
-
-  // Head hat / crown / goggles / halo
-  if (headSkin) {
-    ctx.save();
-    ctx.scale(facing, 1);
-    const headY = -12 + yShift;
-    if (headSkin.id === 'head_santa_major') {
-      ctx.fillStyle = '#fef2f2';
-      ctx.fillRect(-8, headY - 1, 16, 4);
-      ctx.fillStyle = '#dc2626';
-      ctx.beginPath();
-      ctx.moveTo(-7, headY - 1);
-      ctx.lineTo(1, headY - 11);
-      ctx.lineTo(8, headY - 1);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#fef2f2';
-      ctx.beginPath();
-      ctx.arc(3, headY - 10, 3, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (headSkin.id === 'head_antler_major') {
-      ctx.strokeStyle = '#facc15';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(-5, headY - 2);
-      ctx.lineTo(-9, headY - 10);
-      ctx.moveTo(-7, headY - 6);
-      ctx.lineTo(-4, headY - 9);
-      ctx.moveTo(5, headY - 2);
-      ctx.lineTo(9, headY - 10);
-      ctx.moveTo(7, headY - 6);
-      ctx.lineTo(4, headY - 9);
-      ctx.stroke();
-      ctx.fillStyle = '#fef08a';
-      ctx.fillRect(-2, headY - 5, 4, 4);
-    } else if (headSkin.id === 'head_aurora_major') {
-      const bob = Math.sin(elapsed * 4) * 1.5;
-      ctx.strokeStyle = '#67e8f9';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(0, headY - 8 + bob, 9, 3, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.75)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.ellipse(0, headY - 9 + bob, 11, 4, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (headSkin.id === 'head_brass_goggles') {
-      ctx.fillStyle = '#92400e';
-      ctx.fillRect(-7, headY + 1, 14, 3);
-      ctx.fillStyle = '#fde047';
-      ctx.fillRect(-5, headY, 4, 4);
-      ctx.fillRect(1, headY, 4, 4);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(-4, headY + 1, 2, 2);
-      ctx.fillRect(2, headY + 1, 2, 2);
-    } else {
-      // Beanie / Hood
-      ctx.fillStyle = headSkin.primaryColor;
-      ctx.fillRect(-7, headY - 4, 14, 6);
-      ctx.fillStyle = headSkin.accentColor;
-      ctx.fillRect(-7, headY + 1, 14, 2);
-    }
-    ctx.restore();
-  }
+  ctx.save();
+  ctx.scale(facing, 1);
+  drawPlayerBackSkin(ctx, equippedSkins, elapsed, poolSubmerged);
+  drawPlayerFrontSkins(ctx, equippedSkins, elapsed, walkFrame, poolSubmerged);
+  ctx.restore();
 }
 
 export function drawMajorSkinVfx(

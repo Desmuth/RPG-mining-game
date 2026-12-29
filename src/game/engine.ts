@@ -101,7 +101,8 @@ import {
   createDefaultFuelInventory,
   createInitialSkinsState,
   drawMajorSkinVfx,
-  drawPlayerSkinOverlays,
+  drawPlayerBackSkin,
+  drawPlayerFrontSkins,
   equipSkinOnState,
   formatSeasonCountdown,
   getActiveSeason,
@@ -121,6 +122,7 @@ import {
   type SkinSlot,
   type SkinsState,
 } from './seasonsAndSkins';
+import { drawCustomToolSkin } from './skinArt';
 import {
   MAX_EQUIPPED_RACES,
   RACE_ROLL_COST,
@@ -8779,7 +8781,12 @@ export class GameEngine {
         const eff = getEffectiveFurnitureSize('garden_swing', pf.rotation ?? 0);
         const baseW = getFurnitureDef('garden_swing').tileW * TILE_SIZE;
         const swingWorldX = pf.tx * TILE_SIZE + (eff.tileW * TILE_SIZE - baseW) * 0.5;
-        const riderSprite = getPlayerSprite(0, this.armor.color, this.armor.accentColor);
+        const riderHasHead = Boolean(this.skinsState.equippedSkins.head);
+        const riderHasArmor = Boolean(this.skinsState.equippedSkins.armor);
+        const riderSprite = getPlayerSprite(0, this.armor.color, this.armor.accentColor, {
+          hideHead: riderHasHead,
+          hideBody: riderHasArmor,
+        });
         drawActiveSwingRider(
           ctx,
           swingWorldX,
@@ -8787,6 +8794,10 @@ export class GameEngine {
           this.swingState.angle,
           riderSprite,
           this.swingState.omega,
+          {
+            drawBack: (c) => drawPlayerBackSkin(c, this.skinsState.equippedSkins, this.elapsed, false),
+            drawFront: (c) => drawPlayerFrontSkins(c, this.skinsState.equippedSkins, this.elapsed, 0, false),
+          },
         );
       }
     } else if (!(this.zone === 'house' && this.houseSleepTimer > 0)) {
@@ -10376,10 +10387,17 @@ export class GameEngine {
     const armorSkin = this.skinsState.equippedSkins.armor
       ? getSkinDef(this.skinsState.equippedSkins.armor)
       : undefined;
+    const headSkin = this.skinsState.equippedSkins.head
+      ? getSkinDef(this.skinsState.equippedSkins.head)
+      : undefined;
     const sprite = getPlayerSprite(
       walkFrame,
       armorSkin ? armorSkin.primaryColor : this.armor.color,
       armorSkin ? armorSkin.accentColor : this.armor.accentColor,
+      {
+        hideHead: Boolean(headSkin),
+        hideBody: Boolean(armorSkin),
+      },
     );
     const hasCelestial = Boolean(
       this.weapon.isCelestial || this.pickaxe.isCelestial || this.armor.isCelestial,
@@ -10466,21 +10484,15 @@ export class GameEngine {
       const rollFrac = 1 - this.rollTimer / ROLL_DURATION;
       ctx.rotate(rollFrac * Math.PI * 2);
     }
+    drawPlayerBackSkin(ctx, this.skinsState.equippedSkins, this.elapsed, Boolean(poolHit));
     ctx.drawImage(sprite, -14, poolHit ? -10 : -14, 28, 28);
+    drawPlayerFrontSkins(ctx, this.skinsState.equippedSkins, this.elapsed, walkFrame, Boolean(poolHit));
     if (this.hurtFlashTimer > 0) {
       ctx.fillStyle = 'rgba(239, 68, 68, 0.55)';
       ctx.fillRect(-10, -10, 20, 22);
     }
     ctx.restore();
 
-    // Draw equipped Head & Body cosmetic skin overlays + active Major seasonal VFX!
-    drawPlayerSkinOverlays(
-      ctx,
-      this.skinsState.equippedSkins,
-      this.elapsed,
-      this.pFacing,
-      Boolean(poolHit),
-    );
     const activeToolSkinSlot: SkinSlot | null =
       this.activeTool === 'pickaxe'
         ? 'pickaxe'
@@ -10671,6 +10683,10 @@ export class GameEngine {
 
     ctx.save();
     ctx.rotate(angle);
+    if (toolSkinDef && drawCustomToolSkin(ctx, toolSkinDef, isPick, wt, this.elapsed, gemColor)) {
+      ctx.restore();
+      return;
+    }
     // Wooden handle
     ctx.fillStyle = wt === 'master' ? '#fef08a' : '#78350f';
     ctx.fillRect(6, -1.5, wt === 'greataxe' || wt === 'master' ? 22 : wt === 'dagger' ? 10 : 14, 3);

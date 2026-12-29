@@ -41,9 +41,17 @@ function cached(key: string, builder: () => HTMLCanvasElement): HTMLCanvasElemen
 }
 
 // 16x16 Blacksmith character (2 walk frames)
-export function getPlayerSprite(frame: 0 | 1, armorColor: string, accentColor: string): HTMLCanvasElement {
-  return cached(`player_${frame}_${armorColor}_${accentColor}`, () => {
-    const rows0 = [
+export function getPlayerSprite(
+  frame: 0 | 1,
+  armorColor: string,
+  accentColor: string,
+  options?: { hideHead?: boolean; hideBody?: boolean },
+): HTMLCanvasElement {
+  const hideHead = Boolean(options?.hideHead);
+  const hideBody = Boolean(options?.hideBody);
+  return cached(`player_${frame}_${armorColor}_${accentColor}_${hideHead ? 1 : 0}_${hideBody ? 1 : 0}`, () => {
+    const blankRow = '................';
+    const baseRows0 = [
       '.....oooooo.....',
       '....ohhhhhho....',
       '....ohhhhhho....',
@@ -61,7 +69,7 @@ export function getPlayerSprite(frame: 0 | 1, armorColor: string, accentColor: s
       '....odd..ddo....',
       '....ooo..ooo....',
     ];
-    const rows1 = [
+    const baseRows1 = [
       '.....oooooo.....',
       '....ohhhhhho....',
       '....ohhhhhho....',
@@ -79,7 +87,13 @@ export function getPlayerSprite(frame: 0 | 1, armorColor: string, accentColor: s
       '...odd....ddo...',
       '...ooo....ooo...',
     ];
-    return makePixelCanvas(frame === 0 ? rows0 : rows1, {
+    const chosen = frame === 0 ? baseRows0 : baseRows1;
+    const rows = chosen.map((row, idx) => {
+      if (hideHead && idx <= 6) return blankRow;
+      if (hideBody && idx >= 7) return blankRow;
+      return row;
+    });
+    return makePixelCanvas(rows, {
       o: '#161114',
       h: '#5c3322', // hair
       s: '#f1c29b', // skin

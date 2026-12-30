@@ -10548,7 +10548,7 @@ export class GameEngine {
     }
 
     // Render held tool + swing arc
-    this.renderPlayerTool(ctx);
+    this.renderPlayerTool(ctx, Boolean(poolHit));
 
     // Amethyst / Beta Amethyst orbiting ring of scraps, meteors, or glowing stars (hidden while using pickaxe)
     if (
@@ -10627,7 +10627,7 @@ export class GameEngine {
     ctx.restore();
   }
 
-  private renderPlayerTool(ctx: CanvasRenderingContext2D): void {
+  private renderPlayerTool(ctx: CanvasRenderingContext2D, poolSubmerged = false): void {
     const isPick = (this.swingTimer > 0 ? this.swingTool : this.activeTool) === 'pickaxe';
     const wt = !isPick ? getWeaponType(this.weapon) : null;
     const toolSkinSlot: SkinSlot | null = isPick ? 'pickaxe' : wt ? weaponTypeToSkinSlot(wt) : null;
@@ -10644,7 +10644,14 @@ export class GameEngine {
     const gemColor = gemDef ? (infused?.evolved ? gemDef.evolvedColor : gemDef.color) : null;
     const gemHighlight = gemDef ? (infused?.evolved ? gemDef.evolvedHighlight : gemDef.highlight) : null;
 
-    let angle = this.pFacing > 0 ? -0.35 : Math.PI + 0.35;
+    const isSwinging = this.swingTimer > 0 || (this.spinTimer > 0 && !isPick);
+    const isRecovering = !isSwinging && this.swingCooldown > 0 && this.swingRecoveryTotal > 0.015;
+    // Anchor idle weapons outward at the character's front hand so skins never overlap the head/hat/beard!
+    const idleHandX = this.pFacing * (wt === 'greataxe' ? 5.5 : 4.5);
+    const idleHandY = 4.2 + (poolSubmerged ? 4 : 0);
+    const idleLocalAngle = wt === 'greataxe' ? 0.08 : -0.14;
+
+    let angle = this.pFacing > 0 ? idleLocalAngle : Math.PI - idleLocalAngle;
     if (this.spinTimer > 0 && !isPick) {
       angle = this.elapsed * 20;
     } else if (this.swingTimer > 0) {
@@ -10669,20 +10676,27 @@ export class GameEngine {
         ctx.stroke();
         ctx.globalAlpha = 1;
       }
-    } else if (this.swingCooldown > 0 && this.swingRecoveryTotal > 0.015) {
+    } else if (isRecovering) {
       // Smooth follow-through return to idle during hidden recovery so swings feel connected
       const recT = Math.min(1, Math.max(0, 1 - this.swingCooldown / this.swingRecoveryTotal));
       const eased = recT * recT * (3 - 2 * recT);
       const endAngle = this.swingAngle + 0.55 * 2.1;
-      const idleAngle = this.pFacing > 0 ? -0.35 : Math.PI + 0.35;
-      let diff = idleAngle - endAngle;
+      const targetIdle = this.pFacing > 0 ? idleLocalAngle : Math.PI - idleLocalAngle;
+      let diff = targetIdle - endAngle;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       angle = endAngle + diff * eased;
     }
 
     ctx.save();
-    ctx.rotate(angle);
+    if (!isSwinging && !isRecovering) {
+      // Idle pose: translate to front hand & mirror cleanly horizontally so curved blades stay upright on both facings
+      ctx.translate(idleHandX, idleHandY);
+      ctx.scale(this.pFacing, 1);
+      ctx.rotate(idleLocalAngle);
+    } else {
+      ctx.rotate(angle);
+    }
     if (toolSkinDef && drawCustomToolSkin(ctx, toolSkinDef, isPick, wt, this.elapsed, gemColor)) {
       ctx.restore();
       return;

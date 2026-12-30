@@ -191,7 +191,7 @@ export const EquippedCharacterPreview: React.FC<EquippedCharacterPreviewProps> =
             .find((s) => Boolean(equippedSkins[s])) ?? null;
 
       ctx.save();
-      ctx.translate(size * (previewSlot ? 0.44 : 0.5), size * 0.56);
+      ctx.translate(size * (previewSlot ? 0.39 : 0.5), size * 0.56);
       const scale = size / 66;
       ctx.scale(scale, scale);
 
@@ -199,12 +199,14 @@ export const EquippedCharacterPreview: React.FC<EquippedCharacterPreviewProps> =
       ctx.drawImage(sprite, -14, -14, 28, 28);
       drawPlayerFrontSkins(ctx, equippedSkins, elapsed, 0, false);
 
-      // Render equipped weapon or pickaxe skin alongside the character
+      // Render equipped weapon or pickaxe skin anchored cleanly at the right hand
       if (previewSlot && equippedSkins[previewSlot]) {
         const toolDef = getSkinDef(equippedSkins[previewSlot]!);
         if (toolDef) {
           ctx.save();
-          ctx.rotate(-0.48 + Math.sin(elapsed * 2.2) * 0.08);
+          const isAxe = previewSlot === 'weapon_greataxe';
+          ctx.translate(isAxe ? 5.5 : 4.5, 4.2);
+          ctx.rotate((isAxe ? 0.08 : -0.14) + Math.sin(elapsed * 2.2) * 0.06);
           drawCustomToolSkin(
             ctx,
             toolDef,

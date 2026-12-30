@@ -18,6 +18,7 @@ import {
   rollSkinGachaOnce,
   shouldResetForNewSeason,
   unequipSkinSlotOnState,
+  weaponTypeToSkinSlot,
 } from './seasonsAndSkins';
 import {
   createInitialTribeState,
@@ -231,4 +232,26 @@ test('every catalog skin has a unique custom silhouette shape instead of color s
     seen.add(shape!);
   }
   assert.equal(seen.size, SKINS_CATALOG.length);
+});
+
+test('Omni-Blade uses the equipped katana skin slot and gacha mass redeem works for bulk quantities', () => {
+  assert.equal(weaponTypeToSkinSlot('katana'), 'weapon_katana');
+  assert.equal(weaponTypeToSkinSlot('master'), 'weapon_katana');
+  assert.equal(weaponTypeToSkinSlot('sword'), 'weapon_sword');
+  assert.equal(weaponTypeToSkinSlot('dagger'), 'weapon_dagger');
+  assert.equal(weaponTypeToSkinSlot('greataxe'), 'weapon_greataxe');
+
+  const bulkWallet = { gold: 12500, essences: 350, gemFragments: 140, gachaCoins: 2 };
+  const afterGold = redeemGachaCoins('gold', 12, bulkWallet);
+  assert.equal(afterGold.ok, true);
+  assert.equal(afterGold.gold, 500);
+  assert.equal(afterGold.gachaCoins, 14);
+  const afterEss = redeemGachaCoins('essences', 3, afterGold);
+  assert.equal(afterEss.ok, true);
+  assert.equal(afterEss.essences, 50);
+  assert.equal(afterEss.gachaCoins, 17);
+  const afterFrag = redeemGachaCoins('gemFragments', 14, afterEss);
+  assert.equal(afterFrag.ok, true);
+  assert.equal(afterFrag.gemFragments, 0);
+  assert.equal(afterFrag.gachaCoins, 31);
 });

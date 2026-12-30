@@ -428,75 +428,152 @@ export const SkinsGachaModal: React.FC<SkinsGachaModalProps> = ({
               </div>
             )}
 
-            {/* Redeem Gacha Coins */}
-            <div className="hearth-slot p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-pixel text-xs text-[#fde68a] uppercase tracking-wider">
-                  Redeem 1 Gacha Coin
+            {/* Redeem Gacha Coins (Single + Mass Redeem!) */}
+            {(() => {
+              const maxGold = Math.floor(hud.gold / GACHA_COIN_EXCHANGE.gold);
+              const maxEss = Math.floor(hud.essences / GACHA_COIN_EXCHANGE.essences);
+              const maxFrag = Math.floor(gemFragments / GACHA_COIN_EXCHANGE.gemFragments);
+              const totalMax = maxGold + maxEss + maxFrag;
+
+              const handleRedeemAllMax = () => {
+                if (maxGold > 0) onRedeemCoin('gold', maxGold);
+                if (maxEss > 0) onRedeemCoin('essences', maxEss);
+                if (maxFrag > 0) onRedeemCoin('gemFragments', maxFrag);
+              };
+
+              const rows: Array<{
+                method: GachaExchangeMethod;
+                label: string;
+                haveLabel: string;
+                cost: number;
+                maxQty: number;
+                accentText: string;
+                cardBg: string;
+                btnActive: string;
+                testIdBase: string;
+              }> = [
+                {
+                  method: 'gold',
+                  label: `${GACHA_COIN_EXCHANGE.gold.toLocaleString()} Gold`,
+                  haveLabel: `Have: ${hud.gold.toLocaleString()}G`,
+                  cost: GACHA_COIN_EXCHANGE.gold,
+                  maxQty: maxGold,
+                  accentText: 'text-[#fde047]',
+                  cardBg: 'bg-[#2a1f0a] border-[#facc15]/60',
+                  btnActive: 'bg-[#422e08] hover:bg-[#573c0a] border-[#facc15] text-[#fef3c7] cursor-pointer',
+                  testIdBase: 'redeem-coin-gold',
+                },
+                {
+                  method: 'essences',
+                  label: `${GACHA_COIN_EXCHANGE.essences} Essences`,
+                  haveLabel: `Have: ${hud.essences} Essences`,
+                  cost: GACHA_COIN_EXCHANGE.essences,
+                  maxQty: maxEss,
+                  accentText: 'text-[#e9d5ff]',
+                  cardBg: 'bg-[#231036] border-[#c084fc]/60',
+                  btnActive: 'bg-[#361754] hover:bg-[#492070] border-[#c084fc] text-[#f5d0fe] cursor-pointer',
+                  testIdBase: 'redeem-coin-essences',
+                },
+                {
+                  method: 'gemFragments',
+                  label: `${GACHA_COIN_EXCHANGE.gemFragments} Gem Fragments`,
+                  haveLabel: `Have: ${gemFragments} Shards`,
+                  cost: GACHA_COIN_EXCHANGE.gemFragments,
+                  maxQty: maxFrag,
+                  accentText: 'text-[#c4b5fd]',
+                  cardBg: 'bg-[#172136] border-[#818cf8]/60',
+                  btnActive: 'bg-[#20304f] hover:bg-[#2a3f66] border-[#818cf8] text-[#e0e7ff] cursor-pointer',
+                  testIdBase: 'redeem-coin-fragments',
+                },
+              ];
+
+              return (
+                <div className="hearth-slot p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-pixel text-xs text-[#fde68a] uppercase tracking-wider">
+                        Redeem Gacha Coins
+                      </div>
+                      <span className="text-[11px] text-[#94a3b8]">
+                        Also earned inside the Tribal Pass!
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="redeem-all-max"
+                      disabled={totalMax <= 0}
+                      onClick={handleRedeemAllMax}
+                      className={`px-3 py-1.5 border-2 font-pixel text-[11px] uppercase tracking-wider transition-colors flex items-center gap-1.5 ${
+                        totalMax > 0
+                          ? 'bg-[#b45309] hover:bg-[#d97706] border-[#fde047] text-[#fef9c3] cursor-pointer'
+                          : 'bg-[#171216] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
+                      }`}
+                    >
+                      <Coins className="w-3.5 h-3.5" />
+                      Mass Redeem All ({totalMax})
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {rows.map((r) => (
+                      <div
+                        key={r.method}
+                        className={`p-3 border space-y-2 ${
+                          r.maxQty > 0 ? r.cardBg : 'bg-[#171216] border-[#3a302c]'
+                        }`}
+                      >
+                        <div>
+                          <div className={`font-pixel text-xs ${r.maxQty > 0 ? r.accentText : 'text-[#6c625b]'}`}>
+                            {r.label}
+                          </div>
+                          <div className="text-[11px] text-[#b9afa5] mt-0.5">{r.haveLabel}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={r.testIdBase}
+                            disabled={r.maxQty < 1}
+                            onClick={() => onRedeemCoin(r.method, 1)}
+                            className={`flex-1 py-1.5 border font-pixel text-[10px] transition-colors ${
+                              r.maxQty >= 1
+                                ? r.btnActive
+                                : 'bg-[#120e12] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
+                            }`}
+                          >
+                            +1
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`${r.testIdBase}-10`}
+                            disabled={r.maxQty < 10}
+                            onClick={() => onRedeemCoin(r.method, 10)}
+                            className={`flex-1 py-1.5 border font-pixel text-[10px] transition-colors ${
+                              r.maxQty >= 10
+                                ? r.btnActive
+                                : 'bg-[#120e12] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
+                            }`}
+                          >
+                            +10
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`${r.testIdBase}-max`}
+                            disabled={r.maxQty < 1}
+                            onClick={() => onRedeemCoin(r.method, r.maxQty)}
+                            className={`flex-1 py-1.5 border font-pixel text-[10px] transition-colors ${
+                              r.maxQty >= 1
+                                ? r.btnActive
+                                : 'bg-[#120e12] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
+                            }`}
+                          >
+                            Max{r.maxQty > 0 ? ` (${r.maxQty})` : ''}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <span className="text-[11px] text-[#94a3b8]">
-                  Also earned inside the Tribal Pass!
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <button
-                  type="button"
-                  data-testid="redeem-coin-gold"
-                  disabled={hud.gold < GACHA_COIN_EXCHANGE.gold}
-                  onClick={() => onRedeemCoin('gold', 1)}
-                  className={`p-3 border text-left transition-colors ${
-                    hud.gold >= GACHA_COIN_EXCHANGE.gold
-                      ? 'bg-[#2a1f0a] hover:bg-[#3b2c0d] border-[#facc15] text-[#fef3c7] cursor-pointer'
-                      : 'bg-[#171216] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
-                  }`}
-                >
-                  <div className="font-pixel text-xs text-[#fde047]">
-                    {GACHA_COIN_EXCHANGE.gold.toLocaleString()} Gold
-                  </div>
-                  <div className="text-[11px] text-[#b9afa5] mt-0.5">
-                    Have: {hud.gold.toLocaleString()}G
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="redeem-coin-essences"
-                  disabled={hud.essences < GACHA_COIN_EXCHANGE.essences}
-                  onClick={() => onRedeemCoin('essences', 1)}
-                  className={`p-3 border text-left transition-colors ${
-                    hud.essences >= GACHA_COIN_EXCHANGE.essences
-                      ? 'bg-[#231036] hover:bg-[#32174d] border-[#c084fc] text-[#f5d0fe] cursor-pointer'
-                      : 'bg-[#171216] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
-                  }`}
-                >
-                  <div className="font-pixel text-xs text-[#e9d5ff]">
-                    {GACHA_COIN_EXCHANGE.essences} Essences
-                  </div>
-                  <div className="text-[11px] text-[#b9afa5] mt-0.5">
-                    Have: {hud.essences} Essences
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="redeem-coin-fragments"
-                  disabled={gemFragments < GACHA_COIN_EXCHANGE.gemFragments}
-                  onClick={() => onRedeemCoin('gemFragments', 1)}
-                  className={`p-3 border text-left transition-colors ${
-                    gemFragments >= GACHA_COIN_EXCHANGE.gemFragments
-                      ? 'bg-[#172136] hover:bg-[#1e2c4a] border-[#818cf8] text-[#e0e7ff] cursor-pointer'
-                      : 'bg-[#171216] border-[#3a302c] text-[#6c625b] cursor-not-allowed'
-                  }`}
-                >
-                  <div className="font-pixel text-xs text-[#c4b5fd]">
-                    {GACHA_COIN_EXCHANGE.gemFragments} Gem Fragments
-                  </div>
-                  <div className="text-[11px] text-[#b9afa5] mt-0.5">
-                    Have: {gemFragments} Shards
-                  </div>
-                </button>
-              </div>
-            </div>
+              );
+            })()}
           </div>
         )}
       </div>

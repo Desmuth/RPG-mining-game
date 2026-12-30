@@ -577,6 +577,44 @@ export function drawCustomHeadSkin(
 // Base body occupies roughly x: [-10..10], y: [-2..13]
 // ============================================================================
 
+function drawArmorArms(
+  ctx: CanvasRenderingContext2D,
+  sleeveColor: string,
+  cuffColor: string,
+  handColor: string,
+  walkFrame: 0 | 1,
+  trimColor?: string,
+  topY = 0.2,
+): void {
+  const swing = walkFrame === 1 ? 1.1 : 0;
+  for (const dir of [-1, 1]) {
+    const sy = dir === -1 ? swing : -swing * 0.6;
+    const xBase = dir < 0 ? -11.2 : 7.0;
+    const yBase = topY + sy;
+    // Crisp dark outline framing the entire arm + hand outside the torso/pauldrons
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(xBase - 0.5, yBase - 0.4, 5.2, 7.6);
+    // Upper sleeve / forearm
+    ctx.fillStyle = sleeveColor;
+    ctx.fillRect(xBase + 0.2, yBase + 0.3, 3.8, 3.4);
+    // Bracer / fur cuff / gauntlet band
+    ctx.fillStyle = cuffColor;
+    ctx.fillRect(xBase + 0.1, yBase + 2.9, 4.0, 1.7);
+    if (trimColor) {
+      ctx.fillStyle = trimColor;
+      ctx.fillRect(xBase + 0.3, yBase + 3.1, 3.6, 0.8);
+    }
+    // Hand / gloved fist
+    ctx.fillStyle = handColor;
+    ctx.fillRect(xBase + 0.3, yBase + 4.4, 3.6, 2.3);
+    // Subtle thumb / knuckle highlight
+    ctx.fillStyle = '#ffffff';
+    ctx.globalAlpha = 0.22;
+    ctx.fillRect(dir < 0 ? xBase + 0.6 : xBase + 2.4, yBase + 4.7, 1.1, 1.1);
+    ctx.globalAlpha = 1;
+  }
+}
+
 export function drawCustomArmorSkin(
   ctx: CanvasRenderingContext2D,
   skin: SkinDef,
@@ -614,6 +652,8 @@ export function drawCustomArmorSkin(
       ctx.fillRect(-6.5, 4.5, 13, 2);
       ctx.fillStyle = '#fde047';
       ctx.fillRect(-2, 4.2, 4, 2.6);
+      // Visible chainmail arms & steel gauntlets
+      drawArmorArms(ctx, '#64748b', '#cbd5e1', '#f1c29b', walkFrame, '#334155', 0.4);
       // Steel greaves/boots
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(-6 - stepX, 9.5, 4.5, 4.5);
@@ -650,6 +690,8 @@ export function drawCustomArmorSkin(
           ctx.globalAlpha = 1;
         }
       }
+      // Visible ranger arms with leather bracers & bare hands
+      drawArmorArms(ctx, skin.primaryColor, '#78350f', '#f1c29b', walkFrame, '#d97706', 0.8);
       // Flared scale shoulder plates
       ctx.fillStyle = '#14532d';
       ctx.fillRect(-10.5, -2, 4.5, 4);
@@ -687,6 +729,9 @@ export function drawCustomArmorSkin(
       ctx.moveTo(6, -1); ctx.lineTo(-5, 8.5);
       ctx.moveTo(1, -1); ctx.lineTo(-6.5, 5.5);
       ctx.stroke();
+
+      // Visible iron-braced forearms & hands hanging clearly below pauldrons
+      drawArmorArms(ctx, '#7f1d1d', '#52525b', '#f1c29b', walkFrame, '#e2e8f0', 1.4);
 
       // Oversized rounded/spiked shoulder PAULDRONS with golden rivets!
       const drawPauldron = (dir: number) => {
@@ -761,6 +806,9 @@ export function drawCustomArmorSkin(
       ctx.closePath();
       ctx.fill();
 
+      // Visible crimson sleeves, fluffy white fur cuffs & gold-trimmed gauntlets
+      drawArmorArms(ctx, '#991b1b', '#f8fafc', '#facc15', walkFrame, '#e2e8f0', 1.4);
+
       // HUGE white-fur-trimmed knight pauldrons!
       for (const dir of [-1, 1]) {
         ctx.fillStyle = '#7f1d1d';
@@ -832,6 +880,9 @@ export function drawCustomArmorSkin(
       ctx.fill();
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(-1, 3, 2, 2);
+
+      // Visible astral arms with glowing crystal bracers & frost-touched hands
+      drawArmorArms(ctx, '#1e1b4b', '#0284c7', '#e0f2fe', walkFrame, '#67e8f9', 1.4);
 
       // Sharp angled ice-shard shoulder spikes!
       for (const dir of [-1, 1]) {

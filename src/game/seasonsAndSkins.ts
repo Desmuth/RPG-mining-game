@@ -292,7 +292,7 @@ export const SKIN_SLOT_ORDER: readonly SkinSlot[] = [
 
 export function weaponTypeToSkinSlot(wt: WeaponType): SkinSlot | null {
   if (wt === 'sword') return 'weapon_sword';
-  if (wt === 'katana') return 'weapon_katana';
+  if (wt === 'katana' || wt === 'master') return 'weapon_katana';
   if (wt === 'dagger') return 'weapon_dagger';
   if (wt === 'greataxe') return 'weapon_greataxe';
   return null;
